@@ -1879,27 +1879,59 @@ describe('0.4.4 第 3 条：下载定位只发 jobId（路径不出前端）', (
 // 0.4.4 第 4 条：新建文件夹按钮挪到文件夹区右侧 + 「当前路径：」
 // ================================================================
 describe('0.4.4 第 4 条：新建文件夹按钮在文件夹区右侧，原位置改成「当前路径：」', () => {
-  test('左树标题行里有「+ 新建文件夹」，工具条里没有那个按钮了', async () => {
+  /**
+   * 把一棵「假 React 元素树」里的文字全捞出来。
+   *
+   * ⚠️ 不能用 `(b.children||[]).flat(Infinity).join('')`：命令栏按钮的文案是套在
+   * `<span class="mc-cmdLabel">` 里的（图标是另一个 span），直接 join 只会得到
+   * `"[object Object][object Object]"` —— 断言就永远匹配不上。
+   */
+  function textOf(node) {
+    if (node === null || node === undefined || node === false) return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (typeof node === 'object') return textOf(node.children)
+    return ''
+  }
+
+  /**
+   * 🔴 0.6.0 第 8 条推翻了 0.4.4 的这条约定：用户要求「删除文件夹右侧的新建文件夹按钮」。
+   *
+   * 0.4.4 当时是「把新建按钮从工具条挪到树头」；现在整个树头按钮都不要了 ——
+   * 它和命令栏的「新建文件夹」、右键菜单是三个完全等价的入口。
+   *
+   * 所以断言反过来：树头只剩「文件夹」三个字，**没有任何按钮**；
+   * 新建入口收敛到命令栏那一个。
+   */
+  test('左树标题行只剩「文件夹」三个字，没有新建按钮', async () => {
     const h = createHarness()
     const host = await h.mount()
 
-    // 树头里那个 +
     const head = h.byClass(host, 'mc-exTreeHead')[0]
     assert.ok(head, '找不到左树标题行')
-    const addBtn = h.byClass(host, 'mc-exTreeAdd')[0]
-    assert.ok(addBtn, '文件夹区右侧没有「新建文件夹」按钮')
-    assert.equal(typeof addBtn.props.onClick, 'function', '那个按钮点不了')
-
-    // 工具条里不该再有「新建文件夹」按钮
-    const tools = h.byClass(host, 'mc-exTools')[0]
-    assert.ok(tools, '找不到工具条')
-    const toolButtonLabels = (tools.children || [])
+    const headButtons = (head.children || [])
       .flat(Infinity)
       .filter((c) => c && typeof c === 'object' && c.type === 'button')
-      .map((b) => (b.children || []).flat(Infinity).join(''))
+    assert.equal(
+      headButtons.length,
+      0,
+      '左树标题行里还有按钮：' + JSON.stringify(headButtons.map(textOf)),
+    )
+    assert.match(textOf(head), /文件夹/, '树头连「文件夹」三个字都没了')
+
+    // 那个被删掉的类名不许再出现
+    assert.equal(h.byClass(host, 'mc-exTreeAdd').length, 0, 'mc-exTreeAdd 又回来了')
+
+    // 命令栏里的「新建文件夹」必须还在 —— 否则用户就没地方新建了
+    const cmdBar = h.byClass(host, 'mc-exCmd')[0]
+    assert.ok(cmdBar, '找不到命令栏')
+    const cmdLabels = (cmdBar.children || [])
+      .flat(Infinity)
+      .filter((c) => c && typeof c === 'object' && c.type === 'button')
+      .map(textOf)
     assert.ok(
-      !toolButtonLabels.some((label) => /新建文件夹/.test(label)),
-      '工具条里还留着「新建文件夹」按钮：' + JSON.stringify(toolButtonLabels),
+      cmdLabels.some((label) => /新建文件夹/.test(label)),
+      '命令栏里也没有「新建文件夹」了 —— 新建入口被删光了：' + JSON.stringify(cmdLabels),
     )
   })
 
@@ -1911,18 +1943,32 @@ describe('0.4.4 第 4 条：新建文件夹按钮在文件夹区右侧，原位�
     assert.match(JSON.stringify(label), /当前路径/, '标签文案不对：' + JSON.stringify(label).slice(0, 120))
   })
 
-  test('点树头的 + 会打开新建输入框，建出来落在当前目录', async () => {
+  /**
+   * ⚠️ 这条用例原来点的是**树头那个按钮**（0.6.0 第 8 条已删）。
+   * 现在改点命令栏里的「新建文件夹」—— 新建的完整链路一件没变，只是入口位置换了。
+   * 保留这条用例的价值：它验证的是「点新建 → 出输入框 → 填名字 → 创建 → 落到当前目录」整条链，
+   * 而不只是「某个按钮存在」。
+   */
+  test('点命令栏的「新建文件夹」会打开新建输入框，建出来落在当前目录', async () => {
     const h = createHarness()
     let host = await h.mount()
-    const addBtn = h.byClass(host, 'mc-exTreeAdd')[0]
-    addBtn.props.onClick()
+    const cmdBar = h.byClass(host, 'mc-exCmd')[0]
+    assert.ok(cmdBar, '找不到命令栏')
+    const newBtn = (cmdBar.children || [])
+      .flat(Infinity)
+      .find(
+        (c) => c && typeof c === 'object' && c.type === 'button' && /新建文件夹/.test(textOf(c)),
+      )
+    assert.ok(newBtn, '命令栏里没有「新建文件夹」按钮')
+    assert.equal(typeof newBtn.props.onClick, 'function', '那个按钮点不了')
+    newBtn.props.onClick()
     await h.settle(4)
     host = h.renderTree()
 
     const input = host.find(
       (n) => n.type === 'input' && String((n.props && n.props.placeholder) || '').includes('文件夹名称'),
     )
-    assert.ok(input, '点了 + 没有出现新建文件夹的输入框')
+    assert.ok(input, '点了「新建文件夹」没有出现新建文件夹的输入框')
 
     h.calls.length = 0
     input.props.onChange({ target: { value: '新目录' } })
@@ -2995,10 +3041,12 @@ describe('0.4.8：多选按钮不能挤坏列头，选中色必须压过 hover',
     )
 
     // ③ 网格模板里第 2 列就是「check + multi」，紧跟名称列
+    // ⚠️ 0.6.1 第 7 条：名称列从 minmax(0,1fr) 改成 minmax(120px,1fr)，
+    //    给它一个硬下限，免得被多选那一格压上去（用户报「一块黑色区域遮住文件」）。
     assert.match(
       src,
-      /grid-template-columns:minmax\(0,1fr\) calc\(var\(--mc-check-w[^)]*\) \+ var\(--mc-multi-w/,
-      '网格第 2 列不是「复选框 + 多选按钮」',
+      /grid-template-columns:minmax\(120px,1fr\) calc\(var\(--mc-check-w[^)]*\) \+ var\(--mc-multi-w/,
+      '网格第 2 列不是「复选框 + 多选按钮」（或名称列丢了 120px 下限）',
     )
   })
 
@@ -3348,7 +3396,7 @@ describe('0.5.2 第 1 条：点文件不触发多选', () => {
 // 每换一个文件进度就从新开始，看着像是一直在刷当前这个文件。
 // 现在批次在跑时摘要是「正在上传 · N/M 个文件 · X%」，口径是整批。
 // ================================================================
-describe('0.5.2 第 6 条：多文件上传只报整批进度', () => {
+describe('多文件上传（0.6.0：底部进度条已删，但上传链路不受影响）', () => {
   function fileEntry(name, size) {
     return {
       isFile: true,
@@ -3358,7 +3406,19 @@ describe('0.5.2 第 6 条：多文件上传只报整批进度', () => {
     }
   }
 
-  test('拖两个文件：底部摘要是整批（N/M 个文件），不是单个文件名', async () => {
+  /**
+   * ⚠️ 0.6.0 改写。
+   *
+   * 这条原来的断言是「底部进度条的摘要是整批文案」，而用户第 1 条要求把那条
+   * 进度显示整个删掉（他看到的是一进面板就报「2 个任务失败」）。所以那条断言
+   * 已经没有渲染对象 —— 如果只把 duringNode 那一段留着，它会**永远绿**，
+   * 等于测试什么都没测（0.5.2 那次就是这么给 bug 背书的）。
+   *
+   * 现在改成断言两件**还成立**的事：
+   *   ① 底部那条 bar 确实不存在（哪个阶段都不该冒出来）；
+   *   ② 拖进来两个文件，它们确实各自发了一条上传请求（链路没被这次改动弄坏）。
+   */
+  test('拖两个文件：都能真的传上去，且不再有任何底部进度条', async () => {
     const h = createHarness()
     h.backend.items = []
     const host = await h.mount()
@@ -3375,48 +3435,30 @@ describe('0.5.2 第 6 条：多文件上传只报整批进度', () => {
         files: [],
       },
     })
-    /**
-     * 🔴 0.5.3 修正：这条断言以前只盯「传的过程中」那一瞬间，
-     * 结果它其实是在给 bug 背书 —— 0.5.2 的 bug 正是**永远停在这一句**
-     * 「正在上传 · N/N 个文件 · 100%」上。
-     *
-     * 现在断言完整的生命周期：
-     *   ① 传的过程中（如果抓得到）文案是整批、且不含单个文件名；
-     *   ② 传完之后必须变成「完成」；
-     *   ③ 停留 + 褪色之后整条 bar 消失。
-     */
+
+    // 传的过程中不该有任何底部进度条
     await h.settle(4)
-    h.renderTree()
-    const duringNode = h.byClass(h.renderTree(), 'mc-exTransSummary')[0]
-    if (duringNode) {
-      const during = (duringNode.children || []).flat(Infinity).join('')
-      if (/个文件/.test(during) && /正在上传/.test(during)) {
-        assert.match(during, /\d+\/\d+ 个文件/, '整批文案格式不对：' + during)
-        assert.ok(
-          !/one\.bin|two\.bin/.test(during),
-          '摘要里还在报单个文件名（用户就是嫌这个）：' + during,
-        )
-      }
-    }
-
-    // 传完之后：必须出现「完成」，不能还挂着「正在上传」
-    await h.settle(40)
-    h.renderTree()
-    const afterNode = h.byClass(h.renderTree(), 'mc-exTransSummary')[0]
-    if (afterNode) {
-      const after = (afterNode.children || []).flat(Infinity).join('')
-      assert.ok(!/正在上传/.test(after), '传完了还显示「正在上传」：' + after)
-      assert.match(after, /上传完成|完成/, '传完后没有显示完成：' + after)
-    }
-
-    // 再等过「停留 5 秒 + 褪色 1.6 秒」，bar 应该彻底消失
-    await new Promise((r) => setTimeout(r, 7200))
-    await h.settle(20)
     assert.equal(
       h.byClass(h.renderTree(), 'mc-exTransSummary').length,
       0,
-      '进度条传完之后一直不消失',
+      '传的过程中冒出了底部传输摘要（用户要求删掉这条）',
     )
+
+    await h.settle(40)
+    assert.equal(
+      h.byClass(h.renderTree(), 'mc-exTransSummary').length,
+      0,
+      '传完之后冒出了底部传输摘要',
+    )
+
+    // 两个文件都要真的走 /upload-body（链路没坏）
+    const uploads = h.xhrLog.filter((entry) => String(entry.url || '').includes('/upload-body'))
+    assert.equal(uploads.length, 2, '两个文件没有各自发一条上传请求：' + h.xhrLog.length)
+    const names = uploads.map((entry) => {
+      const q = String(entry.url).includes('?') ? String(entry.url).slice(String(entry.url).indexOf('?')) : ''
+      return new URLSearchParams(q).get('name')
+    })
+    assert.deepEqual(names.sort(), ['one.bin', 'two.bin'], '上传的文件名不对：' + JSON.stringify(names))
   })
 
   test('批次百分比按字节算：大文件权重更高', async () => {

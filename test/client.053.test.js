@@ -141,12 +141,30 @@ describe('0.5.3 第 2 条：多文件传完后进度条必须收尾', () => {
     )
   })
 
-  test('批次 settled 后摘要立刻变「完成」，不再写「正在上传 · N/N · 100%」', () => {
-    const at = SRC.indexOf('function renderExTransfers()')
-    const body = SRC.slice(at, at + 4200)
+  /**
+   * ⚠️ 0.6.0 改写了这条断言。
+   *
+   * 用户第 1 条要求把底部进度显示删掉，所以「摘要文案在 settled 后变完成」
+   * 这件事已经没有渲染对象了（renderExTransfers 直接 return null）。
+   *
+   * 但这条 0.5.3 的 bug（收尾被轮询无限推迟 / 永远停在 100%）根因还在状态机里，
+   * 所以改为断言**状态机本身**：收尾链只排一次、phase 有独立 ref、
+   * 批次 settled 之后一定会落到终态（done / error），而不是停在 draw。
+   */
+  test('批次 settled 后状态机会走到终态，不会停在 draw', () => {
+    const bar = functionBody('renderExTransfers')
+    assert.ok(bar.includes('return null'), '底部 bar 应该已经删了（用户第 1 条）')
+
+    // 状态机：no running + phase 还是 draw → 必须排收尾链并最终 phaseTo(done|error)
+    const at = SRC.indexOf('var stillRunning = batchMode ? !batchSettled : running.length > 0')
+    const effectArea = SRC.slice(at, SRC.indexOf('}, [jobs, uploadBatch])'))
     assert.ok(
-      /else if \(!batchActive\) \{[\s\S]{0,400}uploadBatchDone/.test(body),
-      '批次结束但还在 draw 时，摘要没有切到「完成」文案',
+      /phaseTo\(hasError \? 'error' : 'done'\)/.test(effectArea),
+      '收尾链没有把 phase 推到终态（done / error）',
+    )
+    assert.ok(
+      /if \(transSettlingRef\.current\) return/.test(effectArea),
+      '收尾链没有「已在飞就别再排」的守卫（会被轮询无限推迟）',
     )
   })
 

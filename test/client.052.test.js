@@ -89,7 +89,6 @@ describe('0.5.2 UI：源码级断言（纯结构 / 样式要求）', () => {
       '有效期跑到手机号前面去了',
     )
   })
-
   test('下载目录按钮放大了（字号 ≥13px / 内边距更大），并且限宽', () => {
     const rule = cssRule('mc-exChip')
     assert.ok(rule, '找不到 .mc-exChip 规则')
@@ -104,15 +103,26 @@ describe('0.5.2 UI：源码级断言（纯结构 / 样式要求）', () => {
     assert.ok(/max-width:/.test(rule), '下载目录按钮没有 max-width，长路径会撑破布局')
   })
 
-  test('左树按钮是「创建文件夹」而不是「+」，并且仍然有框', () => {
-    const at = SRC.indexOf("className: 'mc-exTreeAdd'")
-    assert.ok(at > 0, '找不到左树的创建按钮')
-    const tail = SRC.slice(at, at + 700)
-    assert.ok(/t\('newFolder'\)/.test(tail), '按钮文案不是 t(newFolder)：' + tail.slice(0, 200))
-    assert.ok(!/\},\s*'\+'\)/.test(tail), '按钮还是那个「+」')
-    const rule = cssRule('mc-exTreeAdd')
-    assert.ok(/border:0\.5px solid/.test(rule || ''), '按钮没框了：' + rule)
-    assert.ok(/padding:/.test(rule || ''), '按钮还是 18×18 的方格子（没有 padding）')
+  /**
+   * 🔴 0.6.0 第 8 条推翻了这条约定：用户要求「删除文件夹右侧的新建文件夹按钮」。
+   *
+   * 0.5.2 当时要求它是「创建文件夹」四个字 + 有框（不能是孤零零的「+」）；
+   * 现在整个按钮都不要了 —— 它和命令栏的「新建文件夹」、右键菜单是三个等价入口。
+   *
+   * 所以断言反过来：**按钮和它的样式都不许回来**。
+   * 留死样式比留死按钮更坑，下一个人会以为按钮还在、只是被藏了。
+   */
+  test('左树的「新建文件夹」按钮已删（第 8 条），连样式一起', () => {
+    assert.equal(
+      SRC.indexOf("className: 'mc-exTreeAdd'"),
+      -1,
+      '左树的「新建文件夹」按钮又回来了 —— 用户要求删掉（命令栏和右键菜单已有两个入口）',
+    )
+    assert.equal(
+      cssRule('mc-exTreeAdd'),
+      null,
+      '.mc-exTreeAdd 样式还留着 —— 死样式会让人以为按钮只是被藏了',
+    )
   })
 
   test('多选提示条的显示判据走 multiSelectionActive()（普通模式要 >1）', () => {
@@ -135,7 +145,19 @@ describe('0.5.2 UI：源码级断言（纯结构 / 样式要求）', () => {
     )
   })
 
-  test('传输进度条支持「整批」口径（uploadBatch）', () => {
+  /**
+   * ⚠️ 0.6.0 改写了这条断言。
+   *
+   * 用户第 1 条明确要求「把底部那个进度显示删了」（他看到的是一进面板就报
+   * 「2 个任务失败」，而记录已经删过了）。所以 `renderExTransfers` 现在直接
+   * return null，**不再有整批摘要文案**。
+   *
+   * 但批次这套机制本身还得留着，而且要对：
+   *   · 上传链路仍然用 begin/update/publish/finish 把多文件串成一个批次；
+   *   · 进度 effect 仍然以「批次是否 settled」为判据接管，不被逐个 job 拽着走。
+   * 这两点是「多文件上传的进度口径」的正确性，和「画不画那条 bar」是两件事。
+   */
+  test('多文件上传仍然按「整批」结算（进度口径不退回逐个 job）', () => {
     for (const name of [
       'beginUploadBatch',
       'updateUploadBatchFile',
@@ -146,9 +168,10 @@ describe('0.5.2 UI：源码级断言（纯结构 / 样式要求）', () => {
     ]) {
       assert.ok(SRC.includes('function ' + name), '缺少 ' + name)
     }
-    const body = functionBody('renderExTransfers')
-    assert.ok(body.includes('batchActive'), '底部进度条没有走整批分支')
-    assert.ok(body.includes('uploadBatchProgress'), '底部进度条没有「整批」的摘要文案')
+    // 底部那条 bar 已经删了：不能再有整批摘要的渲染
+    const bar = functionBody('renderExTransfers')
+    assert.ok(bar.includes('return null'), 'renderExTransfers 应该什么都不画')
+    assert.ok(!bar.includes('uploadBatchProgress'), '还在渲染整批摘要（bar 已经删了）')
     // 进度 effect 也要在批次进行中直接接管（不能被逐个 job 的 0→100% 拽着走）
     const effectAt = SRC.indexOf('var stillRunning = batchMode ? !batchSettled : running.length > 0')
     assert.ok(effectAt > 0, '进度 effect 没有接管多文件批次')
