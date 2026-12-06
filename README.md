@@ -51,7 +51,7 @@ dsh plugin --profile desktop add github:GIYN-S/dsh-mcloud
 或下载 Release 里的 tgz：
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.5.1/dsh-mcloud-0.5.1.tgz
+dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.1/dsh-mcloud-0.6.1.tgz
 ```
 
 本地开发用 link：
@@ -137,8 +137,13 @@ dsh plugin --profile desktop add "link:/path/to/dsh-mcloud"
   不碰你系统剪贴板），换目录后点「粘贴」。
 - **粘贴**：复制走 `/file/batchCopy`，剪切走 `/file/batchMove`；
   剪切是**粘贴成功之后**才把源移走，失败不会丢文件。
+  复制刚落地时会先画一行「复制中」的占位行（半透明），
+  **复制完成前它不能改名 / 删除 / 移动 / 分享 / 下载** —— 因为服务端还没给它真实 id；
+  复制成功后这一行会换成服务端副本的真实 id。大文件夹复制超过 15 秒会显示「仍在复制中」，
+  不会假装已经完成；服务端最终失败会明确报错。
 - **分享**：弹出分享设置（要不要提取码、有效期长期 / 1 天 / 7 天），
   创建完给出链接与提取码，可以一键复制「链接 + 提取码」。
+  ⚠️ 取消分享目前只能去 139 网页端「我的分享」里删（插件只负责创建链接）。
 - 窗口窄的时候按钮只留图标（悬停有提示）。
 
 > 剪贴板只在当前这次会话/这个面板实例里有效；刷新页面会清空。

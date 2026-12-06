@@ -7,8 +7,10 @@
  *
  *   1. **不再有任何浏览器 / 端口**：qr-login.js 不许 import child_process、不许 listen；
  *   2. 二维码图片真的生成得出来（前端拿到的是 data URL，不是空白）；
- *   3. 状态机：200059541 / 9999 是「等待」，542 过期、548 已扫、549 取消，
- *      成功时能把 data 解成 Authorization —— 用假 fetch 跑，不碰真实账号。
+ *   3. 状态机：200059541 是「等待」，连续未知码（含 9999）到上限就报错，
+ *      542 过期、548 已扫、549 取消；成功时能把 data 解成 Authorization —— 用假 fetch 跑，
+ *      不碰真实账号。
+ *   4. 0.6.1 问题 3：dispose() 之后 skey / AESKey 真的没了，下次扫码全是新值。
  *
  * 跑法：node test/qr-login.test.js
  */
@@ -16,7 +18,7 @@
 import { strict as assert } from 'node:assert'
 import { test, describe } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { createCipheriv } from 'node:crypto'
+import { createCipheriv, generateKeyPairSync } from 'node:crypto'
 
 import {
   createQrSession,
@@ -24,6 +26,7 @@ import {
   renderQrDataUrl,
   stateFromCode,
   QR_LIFETIME_MS,
+  UNKNOWN_CODE_LIMIT,
 } from '../lib/qr-login.js'
 
 const SRC = readFileSync(new URL('../lib/qr-login.js', import.meta.url), 'utf8')
@@ -72,29 +75,52 @@ describe('二维码图片生成', () => {
 })
 
 // ================================================================
-// 3. 状态机：200059541 是「等待」，不是失败
+// 3. 状态机：200059541 是「等待」；连续未知码到上限就报错
 // ================================================================
 describe('上游状态码映射', () => {
-  test('200059541（未找到设备）当等待扫码', () => {
+  test('200059541（未找到设备）当等待扫码，且不计入未知码', () => {
     const state = stateFromCode('200059541', '未找到设备的二维码信息')
     assert.equal(state.state, 'waiting')
+    assert.equal(state.unknown, false, '200059541 被当成未知码了 —— 正常轮询会因此误判失败')
   })
 
-  test('9999（登录失败）也先当等待（网页版自己轮询收到的就是这个）', () => {
-    assert.equal(stateFromCode('9999', '登录失败！').state, 'waiting')
+  test('单个 9999 先当等待，连续到上限才判失败', () => {
+    // 第 1 次：还没到上限 → 等待
+    let state = stateFromCode('9999', '登录失败！', 0)
+    assert.equal(state.state, 'waiting')
+    assert.equal(state.unknown, true, '未知码没被标记，调用方无法累计')
+    assert.equal(state.streak, 1)
+
+    // 连续第 UNKNOWN_CODE_LIMIT 次 → error，不再白等 5 分钟
+    state = stateFromCode('9999', '登录失败！', UNKNOWN_CODE_LIMIT - 1)
+    assert.equal(state.state, 'error')
+    assert.match(state.message, /扫码登录失败/)
   })
 
-  test('542 过期 / 548 已扫 / 549 取消 / 543 失败', () => {
+  test('543/545/546/547 仍立即报错（等不到未知码上限）', () => {
+    for (const code of ['200059543', '200059545', '200059546', '200059547']) {
+      assert.equal(stateFromCode(code).state, 'error', code + ' 没判成失败')
+    }
+  })
+
+  test('542 过期 / 548 已扫 / 549 取消', () => {
     assert.equal(stateFromCode('200059542').state, 'expired')
     assert.equal(stateFromCode('200059548').state, 'scanned')
     assert.equal(stateFromCode('200059549').state, 'cancelled')
-    assert.equal(stateFromCode('200059543').state, 'error')
   })
 })
 
 // ================================================================
 // 4. 用假 fetch 跑完整会话（不联网、不碰真实账号）
 // ================================================================
+/** 现造一对 RSA 密钥：假公钥签不动，用真公钥才能把会话真的建起来。 */
+function makePublicKey() {
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 1024 })
+  return publicKey.export({ type: 'spki', format: 'pem' })
+    .replace(/-----(BEGIN|END) PUBLIC KEY-----/g, '')
+    .replace(/\s+/g, '')
+}
+
 function fakeFetch({ publicKey, pollResponses }) {
   let pollIndex = 0
   const calls = []
@@ -174,17 +200,86 @@ describe('扫码会话（假 fetch）', () => {
 
   test('dispose 之后 poll 直接回 cancelled（不留后台轮询）', async () => {
     const fake = fakeFetch({
-      publicKey: 'MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBALfakekey',
+      publicKey: makePublicKey(),
       pollResponses: ['{}'],
     })
-    let session = null
-    try {
-      session = await createQrSession({ fetchImpl: fake.fetchImpl })
-    } catch {
-      return // 假公钥签不动，这条不适用
-    }
+    const session = await createQrSession({ fetchImpl: fake.fetchImpl })
     session.dispose()
     const state = await session.poll()
     assert.equal(state.state, 'cancelled')
+  })
+
+  /**
+   * 0.6.1 问题 3：dispose() 必须**真的**清掉 skey / AESKey。
+   *
+   * 0.6.0 只置了 closed，两个值还留在闭包里；index.js 的 session.qr
+   * 也一直挂着，直到下一次扫码才被替换。
+   */
+  test('dispose() 之后 disposed === true（skey / aesKey 已清空）', async () => {
+    const fake = fakeFetch({ publicKey: makePublicKey(), pollResponses: ['{}'] })
+    const session = await createQrSession({ fetchImpl: fake.fetchImpl })
+    assert.equal(session.disposed, false, '新建的会话不该是 disposed')
+    session.dispose()
+    assert.equal(session.disposed, true, 'dispose 之后 skey / aesKey 仍然留在闭包里')
+  })
+
+  test('dispose() 之后再 poll 不会发请求（连 mcloud-skey 都不会发出去）', async () => {
+    const fake = fakeFetch({ publicKey: makePublicKey(), pollResponses: ['{}'] })
+    const session = await createQrSession({ fetchImpl: fake.fetchImpl })
+    const before = fake.calls.length
+    session.dispose()
+    await session.poll()
+    assert.equal(fake.calls.length, before, 'dispose 之后还在往上游发轮询')
+  })
+
+  test('两次扫码的 sID / dID 都是全新的', async () => {
+    const first = await createQrSession({
+      fetchImpl: fakeFetch({ publicKey: makePublicKey(), pollResponses: ['{}'] }).fetchImpl,
+    })
+    const second = await createQrSession({
+      fetchImpl: fakeFetch({ publicKey: makePublicKey(), pollResponses: ['{}'] }).fetchImpl,
+    })
+    assert.notEqual(first.content, second.content, '两次扫码的二维码内容一模一样（sID/dID 复用了）')
+  })
+
+  test('连续未知码（9999）到上限就报 error，不再等满 5 分钟', async () => {
+    const fake = fakeFetch({
+      publicKey: makePublicKey(),
+      pollResponses: [JSON.stringify({ success: false, code: '9999', message: '登录失败！' })],
+    })
+    const session = await createQrSession({ fetchImpl: fake.fetchImpl })
+    let last = null
+    for (let i = 0; i < UNKNOWN_CODE_LIMIT; i += 1) last = await session.poll()
+    assert.equal(last.state, 'error', '连续未知码没有判失败，界面会空等到二维码过期')
+    assert.match(last.message, /扫码登录失败/)
+  })
+
+  test('200059541 连续多次都还是等待（不误判失败）', async () => {
+    const fake = fakeFetch({
+      publicKey: makePublicKey(),
+      pollResponses: [JSON.stringify({ success: false, code: '200059541', message: '未找到设备的二维码信息' })],
+    })
+    const session = await createQrSession({ fetchImpl: fake.fetchImpl })
+    for (let i = 0; i < UNKNOWN_CODE_LIMIT + 3; i += 1) {
+      const state = await session.poll()
+      assert.equal(state.state, 'waiting', `第 ${i + 1} 轮 200059541 被误判成 ${state.state}`)
+    }
+  })
+
+  test('中途一次未知码后面回到 200059541：累计清零，不误判', async () => {
+    const fake = fakeFetch({
+      publicKey: makePublicKey(),
+      pollResponses: [
+        JSON.stringify({ success: false, code: '9999', message: '登录失败！' }),
+        JSON.stringify({ success: false, code: '200059541', message: '未找到设备的二维码信息' }),
+        JSON.stringify({ success: false, code: '9999', message: '登录失败！' }),
+      ],
+    })
+    const session = await createQrSession({ fetchImpl: fake.fetchImpl })
+    await session.poll() // 9999 第 1 次
+    const middle = await session.poll() // 200059541 → 清零
+    assert.equal(middle.state, 'waiting')
+    const after = await session.poll() // 9999 重新从 1 数
+    assert.equal(after.state, 'waiting', '未知码累计没有清零：一次抖动 + 一次正常等待就被判失败')
   })
 })
