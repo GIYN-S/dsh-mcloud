@@ -172,6 +172,14 @@ function createHarness({ source = SRC } = {}) {
   let backendListDelayMs = 0
   /** 让 /move 慢下来（毫秒）。139 的 batchMove 实测确实要好几秒。 */
   let backendMoveDelayMs = 0
+  /**
+   * 让 XHR（/upload-body）的响应慢下来（毫秒）。
+   *
+   * 0.6.2 第 2 条要验证「浏览器 → 宿主」这一段的上行进度。默认的假 XHR 在 send()
+   * 里同步报一次 50% 就立刻 onload，于是渲染时那一段已经结束、卡片已经挂到宿主任务上 ——
+   * 测出来的永远是「已上传 100%」。有了这个开关，就能停在「字节还在往宿主飞」的那一刻。
+   */
+  let backendUploadDelayMs = 0
   class FakeXHR {
     constructor() {
       this.upload = {}
@@ -188,14 +196,28 @@ function createHarness({ source = SRC } = {}) {
       if (this.upload && typeof this.upload.onprogress === 'function') {
         this.upload.onprogress({ lengthComputable: true, loaded: 50, total: 100 })
       }
-      setTimeout(() => { if (typeof this.onload === 'function') this.onload() }, 0)
+      setTimeout(() => { if (typeof this.onload === 'function') this.onload() }, backendUploadDelayMs)
     }
+  }
+
+  /**
+   * 剪贴板写入记录（0.6.2 第 3 条「复制下载直链」要断言**真的复制到了**）。
+   *
+   * 以前这里是 `clipboard: null`，于是所有「复制到剪贴板」都静默走 textarea 兜底，
+   * 测不出「到底复制了什么」。现在给一个真实现，把写入的文本记下来。
+   */
+  const clipboardLog = []
+  const fakeClipboard = {
+    writeText(text) {
+      clipboardLog.push(String(text))
+      return Promise.resolve()
+    },
   }
 
   const sandbox = {
     window: win,
     document: doc,
-    navigator: { clipboard: null },
+    navigator: { clipboard: fakeClipboard },
     console,
     setTimeout,
     clearTimeout,
@@ -361,6 +383,24 @@ function createHarness({ source = SRC } = {}) {
       return json({ ok: true })
     }
     if (path.startsWith('/api/dsh-mcloud/reveal')) return json({ ok: true, path: 'D:\\x' })
+    /**
+     * 取下载直链（0.6.2 第 3 条「复制下载直链」要用）。
+     *
+     * 真实宿主回的是 `{ ok:true, url }`，url 是带签名的临时直链（实测 900 秒有效）。
+     */
+    if (path.startsWith('/api/dsh-mcloud/link')) {
+      return json({ ok: true, url: 'https://cdn.example.test/f/' + String((body && body.fileId) || '') + '?sign=abc' })
+    }
+    /** 0.6.3：中止 / 删除残留。默认成功，测试可以按需覆盖。 */
+    if (path.startsWith('/api/dsh-mcloud/transfer/cancel')) {
+      return json(backend.cancelResult || { ok: true, cancelled: true, reason: '' })
+    }
+    if (path.startsWith('/api/dsh-mcloud/transfer/cleanup-remote')) {
+      return json(backend.cleanupRemoteResult || { ok: true, removed: 0, reason: '' })
+    }
+    if (path.startsWith('/api/dsh-mcloud/transfer/cleanup')) {
+      return json(backend.cleanupResult || { ok: true, removed: 1, skipped: 0, removedDir: false, reason: '' })
+    }
     /**
      * 🔴 0.5.4：假后端以前对 /remove 和 /move 一律回 { ok:true } 但**不动数据**，
      * 于是「删完列表里还有这个文件」这种 bug 在测试里根本看不出来（列表本来就没变）。
@@ -549,6 +589,7 @@ function createHarness({ source = SRC } = {}) {
     byClass,
     mount,
     xhrLog,
+    clipboardLog,
     unmountView,
     docHandles: [],
     doc,
@@ -556,6 +597,8 @@ function createHarness({ source = SRC } = {}) {
     setListDelay(ms) { backendListDelayMs = Number(ms) || 0 },
     /** 让 /move 慢下来（毫秒）。用于验证「点下确认就生效，不等接口返回」。 */
     setMoveDelay(ms) { backendMoveDelayMs = Number(ms) || 0 },
+    /** 让 /upload-body（XHR）慢下来（毫秒）。用于验证「浏览器 → 宿主」那段的真实进度。 */
+    setUploadDelay(ms) { backendUploadDelayMs = Number(ms) || 0 },
   }
 }
 
@@ -3946,5 +3989,589 @@ describe('0.5.5 补充：移动后点进目标目录，文件已经在里面（�
     h.setMoveDelay(0)
     h.setListDelay(0)
     await h.settle(30)
+  })
+})
+
+// ================================================================
+// 0.6.2 第 1 条：下载的右上角卡片不能说成「上传」
+// ================================================================
+describe('0.6.2 第 1 条：下载时右上角卡片的方向文案', () => {
+  test('双击下载 → 卡片标题是「下载中」，行文案是「下载中」而不是「上传中」', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'a.zip', size: 12345, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+
+    const row = h.byClass(host, 'mc-exRow')[0]
+    assert.ok(row, '没有渲染出文件行')
+    row.props.onDoubleClick()
+    await h.settle(10)
+
+    const host2 = h.renderTree()
+    const cards = h.byClass(host2, 'mc-exDropProgress')
+    assert.equal(cards.length, 1, '下载没有弹出右上角进度卡')
+
+    /**
+     * 标题要单独断言。只查整张卡的文本是不够的 —— 卡片里还有每行的
+     * 「下载中 xxx」，所以标题写死成「上传」时整卡文本仍然含「下载中」，
+     * 测试就绿了（A/B 实测：把标题改回 t('upload') 这条不红）。
+     */
+    const titleNode = h.byClass(host2, 'mc-exDropProgressTitle')[0]
+    assert.ok(titleNode, '进度卡没有标题节点')
+    assert.equal(titleNode.children.join(''), '下载中', '卡片标题不是「下载中」：' + titleNode.children.join(''))
+
+    const cardText = JSON.stringify(cards[0])
+    assert.match(cardText, /下载中/, '卡片上没有「下载中」：' + cardText.slice(0, 300))
+    assert.doesNotMatch(cardText, /上传中/, '下载的卡片里出现了「上传中」')
+    assert.doesNotMatch(cardText, /已上传/, '下载的卡片里出现了「已上传」')
+  })
+
+  test('卡片标题读的是统一的方向判据，不是写死的 t(upload)', () => {
+    const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    const at = src.indexOf('function renderListUploadProgress')
+    const body = src.slice(at, at + 1400)
+    assert.match(body, /urlLineIsDown\(/, '标题没走统一方向判据')
+    assert.doesNotMatch(body, /t\('upload'\)/, '标题又写死成「上传」了')
+  })
+})
+
+// ================================================================
+// 0.6.2 第 2 条：右上角卡片要显示和传输记录页一样的真实传输情况
+// ================================================================
+describe('0.6.2 第 2 条：进度卡显示真实进度 / 速率 / 剩余', () => {
+  test('下载过程中：卡片按宿主任务的真实字节爬升，不是一按就 100%', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'big.bin', size: 2000000, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+
+    const row = h.byClass(host, 'mc-exRow')[0]
+    row.props.onDoubleClick()
+    await h.settle(10)
+
+    // 假后端已经把任务登记成 running / done=0 / total=12345
+    let host2 = h.renderTree()
+    let card = h.byClass(host2, 'mc-exDropProgress')[0]
+    assert.ok(card, '下载没有弹出进度卡')
+    let cardText = JSON.stringify(card)
+    assert.match(cardText, /下载中/, '卡片标题不对：' + cardText.slice(0, 200))
+
+    /**
+     * 🔴 这是本条的**核心断言**：任务还在 running 时，卡片必须显示 0%，
+     * 不能像 0.6.1 那样在 `/download` 一返回就写「100% · 已下载」。
+     */
+    assert.doesNotMatch(cardText, /已下载/, '任务还在跑，卡片就说「已下载」了')
+    assert.doesNotMatch(cardText, /100%/, '任务还在跑，卡片就显示 100% 了')
+
+    // 让任务真的往前走一半，轮询应当把真实字节灌回卡片
+    h.backend.jobs = [{
+      id: 'job-1', kind: 'download', label: 'big.bin', phase: 'download',
+      done: 6172, total: 12345, state: 'running', error: null,
+      startedAt: Date.now() - 2000, finishedAt: null,
+      canRevealLocal: false, hasLocalPath: true, parentFileId: null, parentPath: null,
+    }]
+    await new Promise((r) => setTimeout(r, 1200))
+    await h.settle(20)
+
+    host2 = h.renderTree()
+    card = h.byClass(host2, 'mc-exDropProgress')[0]
+    cardText = JSON.stringify(card)
+    assert.match(cardText, /50%/, '卡片没跟上真实进度（应为 50%）：' + cardText.slice(0, 400))
+    // 真实字节数也要在（传输记录页也是这么写的）
+    assert.match(cardText, /\/ 12\.1 KB/, '卡片没有显示「已传 / 总量」：' + cardText.slice(0, 400))
+  })
+
+  test('任务完成后卡片变「已下载」并自动消失', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'small.txt', size: 10, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+    h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+    await h.settle(10)
+
+    h.backend.jobs = [{
+      id: 'job-1', kind: 'download', label: 'small.txt', phase: 'complete',
+      done: 12345, total: 12345, state: 'done', error: null,
+      startedAt: Date.now() - 5000, finishedAt: Date.now(),
+      canRevealLocal: true, hasLocalPath: true, parentFileId: null, parentPath: null,
+    }]
+    await new Promise((r) => setTimeout(r, 1200))
+    await h.settle(20)
+
+    let host2 = h.renderTree()
+    let cardText = JSON.stringify(h.byClass(host2, 'mc-exDropProgress'))
+    assert.match(cardText, /已下载/, '任务完成后卡片没有变「已下载」')
+
+    // 4 秒后自动消失
+    await new Promise((r) => setTimeout(r, 4300))
+    await h.settle(4)
+    host2 = h.renderTree()
+    assert.equal(
+      h.byClass(host2, 'mc-exDropProgress').length,
+      0,
+      '完成 4 秒后卡片还挂着（用户会以为还在传）',
+    )
+  })
+
+  test('上传：浏览器 → 宿主那段报真实字节，进宿主后挂上 jobId 继续报', async () => {
+    const h = createHarness()
+    // 让 XHR 的响应慢下来，好停在「字节还在往宿主飞」的那一刻
+    h.setUploadDelay(400)
+    const host = await h.mount()
+    const main = h.byClass(host, 'mc-exMain')[0]
+    const file = { name: 'up.bin', size: 100, type: 'application/octet-stream' }
+
+    h.xhrLog.length = 0
+    main.props.onDrop({
+      preventDefault() {}, stopPropagation() {},
+      dataTransfer: {
+        items: [{
+          kind: 'file',
+          webkitGetAsEntry: () => ({ isDirectory: false }),
+          getAsFile: () => file,
+        }],
+        files: [file],
+      },
+    })
+    // 只跑到「onprogress 已经报过、onload 还没来」的那一刻
+    await h.settle(4)
+
+    assert.ok(h.xhrLog.length >= 1, '松手没有发起上传')
+    // 假 XHR 报的是 loaded=50 / total=100 → 卡片应当显示 50%
+    const host2 = h.renderTree()
+    const cardText = JSON.stringify(h.byClass(host2, 'mc-exDropProgress'))
+    assert.match(cardText, /上传中/, '上传卡片标题不对：' + cardText.slice(0, 200))
+    assert.match(cardText, /50%/, '浏览器 → 宿主那段的真实进度没显示：' + cardText.slice(0, 400))
+    assert.match(cardText, /浏览器 → 宿主/, '没有标出这一段是「浏览器 → 宿主」')
+    assert.match(cardText, /50 B \/ 100 B/, '没有显示真实字节：' + cardText.slice(0, 400))
+
+    // 等 XHR 完成：卡片要挂到宿主任务上（stage 变成宿主那一段）
+    await new Promise((r) => setTimeout(r, 500))
+    await h.settle(12)
+    const host3 = h.renderTree()
+    const cardText2 = JSON.stringify(h.byClass(host3, 'mc-exDropProgress'))
+    assert.doesNotMatch(cardText2, /浏览器 → 宿主/, '字节进宿主之后卡片还停在「浏览器 → 宿主」')
+    h.setUploadDelay(0)
+  })
+
+  /**
+   * 小文件下载的时序坑：任务在绑定 jobId 之前就已经 done 了。
+   *
+   * 这时轮询里 hasRunningJob 为 false → stopTransferPolling() 把表停掉 →
+   * 这一行永远等不到 sync，卡片停在 0%。修法是绑定的时候主动拉一次。
+   * 这里用「下载一回来任务就已经 done」来复现那个时序。
+   */
+  test('任务在绑定前就已经结束：卡片也要立刻显示终态，不能停在 0%', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'tiny.txt', size: 5, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    // 让 /download 直接把任务登记成 done（模拟「小文件 50ms 就完事」）
+    const realFetch = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+      if (path.startsWith('/api/dsh-mcloud/download') && !path.includes('folder')) {
+        h.backend.jobs = [{
+          id: 'job-1', kind: 'download', label: 'tiny.txt', phase: 'complete',
+          done: 5, total: 5, state: 'done', error: null,
+          startedAt: Date.now() - 100, finishedAt: Date.now(),
+          canRevealLocal: true, hasLocalPath: true, parentFileId: null, parentPath: null,
+        }]
+        return {
+          ok: true, status: 200,
+          json: async () => ({ ok: true, jobId: 'job-1' }),
+          text: async () => JSON.stringify({ ok: true, jobId: 'job-1' }),
+        }
+      }
+      return realFetch(url, init)
+    }
+    try {
+      const host = await h.mount()
+      h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+      // 只等很短：不足以让 1 秒的轮询跑一轮，靠的是绑定时的主动拉取
+      await h.settle(8)
+
+      const cardText = JSON.stringify(h.byClass(h.renderTree(), 'mc-exDropProgress'))
+      assert.ok(cardText.length > 2, '没有进度卡')
+      assert.match(cardText, /已下载/, '任务早就完成了，卡片还停在「下载中」：' + cardText.slice(0, 400))
+      assert.doesNotMatch(cardText, /"0%"/, '卡片停在 0%：' + cardText.slice(0, 400))
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+  test('速率 / 剩余时间格式化：算不出来就不显示（不出现 0 B/s）', () => {
+    const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    assert.match(src, /function formatSpeed\(/, '没有速率格式化函数')
+    assert.match(src, /function formatEta\(/, '没有剩余时间格式化函数')
+    // 0 / 负数 / NaN 都返回空串 —— 界面据此不渲染那一段
+    const speedBody = src.slice(src.indexOf('function formatSpeed('), src.indexOf('function formatSpeed(') + 420)
+    assert.match(speedBody, /n <= 0\) return ''/, '速率为 0 时没有返回空串')
+  })
+})
+
+// ================================================================
+// 0.6.2 第 3 条：右键「复制下载直链」
+// ================================================================
+describe('0.6.2 第 3 条：右键复制下载直链', () => {
+  test('右键文件 → 菜单里有「复制下载直链」，点了真的写进剪贴板', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'F1', name: 'report.pdf', size: 100, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+
+    const row = h.byClass(host, 'mc-exRow')[0]
+    assert.ok(row, '没有文件行')
+    row.props.onContextMenu({
+      preventDefault() {}, stopPropagation() {},
+      clientX: 120, clientY: 80, currentTarget: makeElement('div'),
+    })
+    await h.settle(6)
+
+    const host2 = h.renderTree()
+    const items = h.byClass(host2, 'mc-menuItem')
+    const copyLinkBtn = items.find((b) => (b.children || []).join('').includes('复制下载直链'))
+    assert.ok(copyLinkBtn, '右键菜单里没有「复制下载直链」：' + items.map((b) => (b.children || []).join('')).join('|'))
+
+    h.calls.length = 0
+    h.clipboardLog.length = 0
+    copyLinkBtn.props.onMouseDown({ preventDefault() {}, stopPropagation() {} })
+    await h.settle(10)
+
+    const linkCall = h.calls.find((c) => c.path.startsWith('/api/dsh-mcloud/link'))
+    assert.ok(linkCall, '没有去取下载直链：' + JSON.stringify(h.calls.map((c) => c.path)))
+    assert.equal(linkCall.body.fileId, 'F1', '取直链时 fileId 不对：' + JSON.stringify(linkCall.body))
+
+    assert.equal(h.clipboardLog.length, 1, '没有把直链写进剪贴板')
+    assert.match(h.clipboardLog[0], /^https:\/\/cdn\.example\.test\/f\/F1/, '剪贴板里不是下载直链：' + h.clipboardLog[0])
+
+    // 提示里要说明「链接有时效」，别让用户存着当永久链接
+    const host3 = h.renderTree()
+    const banner = h.byClass(host3, 'mc-exBanner').map((n) => JSON.stringify(n)).join(' ')
+    assert.match(banner, /已复制下载直链/, '没有成功提示：' + banner.slice(0, 200))
+    assert.match(banner, /时效/, '提示里没说链接有时效')
+  })
+
+  test('取直链失败 → 明确报错，不静默', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'F2', name: 'x.bin', size: 1, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+    h.byClass(host, 'mc-exRow')[0].props.onContextMenu({
+      preventDefault() {}, stopPropagation() {},
+      clientX: 120, clientY: 80, currentTarget: makeElement('div'),
+    })
+    await h.settle(6)
+
+    // 让 /link 回错误
+    const realFetch = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+      if (path.startsWith('/api/dsh-mcloud/link')) {
+        return { ok: true, status: 200, json: async () => ({ ok: false, error: '链接已过期' }), text: async () => JSON.stringify({ ok: false, error: '链接已过期' }) }
+      }
+      return realFetch(url, init)
+    }
+    try {
+      const host2 = h.renderTree()
+      const btn = h.byClass(host2, 'mc-menuItem').find((b) => (b.children || []).join('').includes('复制下载直链'))
+      assert.ok(btn, '菜单里没有「复制下载直链」')
+      btn.props.onMouseDown({ preventDefault() {}, stopPropagation() {} })
+      await h.settle(10)
+
+      const host3 = h.renderTree()
+      const banner = h.byClass(host3, 'mc-exBanner').map((n) => JSON.stringify(n)).join(' ')
+      assert.match(banner, /取下载直链失败/, '失败了却没有提示：' + banner.slice(0, 200))
+      assert.match(banner, /链接已过期/, '提示里没有带原因：' + banner.slice(0, 200))
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})
+// ================================================================
+// 0.6.3 第 1 条：进度卡上的「中止 / 删除」
+// ================================================================
+describe('0.6.3：进度卡上的中止 / 删除按钮', () => {
+  test('正在下载 → 有「中止」按钮；点了发 /transfer/cancel', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'big.bin', size: 2000000, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+    h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+    await h.settle(10)
+
+    let host2 = h.renderTree()
+    const cardText = JSON.stringify(h.byClass(host2, 'mc-exDropProgress'))
+    assert.match(cardText, /中止/, '正在下载时卡片上没有「中止」按钮')
+
+    const cancelBtn = h.byClass(host2, 'mc-urlLineBtn').find(
+      (b) => (b.children || []).join('').includes('中止'),
+    )
+    assert.ok(cancelBtn, '找不到「中止」按钮节点')
+    assert.equal(cancelBtn.props.disabled, false, '「中止」按钮一开始就是灰的')
+
+    h.calls.length = 0
+    cancelBtn.props.onClick({ stopPropagation() {} })
+    await h.settle(10)
+
+    const call = h.calls.find((c) => c.path.startsWith('/api/dsh-mcloud/transfer/cancel'))
+    assert.ok(call, '点「中止」没有发 /transfer/cancel：' + JSON.stringify(h.calls.map((c) => c.path)))
+    assert.equal(call.body.jobId, 'job-1', '取消的 jobId 不对：' + JSON.stringify(call.body))
+  })
+
+  test('传完了 → 没有「中止」按钮（只在传输过程中才有）', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'small.txt', size: 10, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+    h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+    await h.settle(10)
+
+    // 任务完成
+    h.backend.jobs = [{
+      id: 'job-1', kind: 'download', label: 'small.txt', phase: 'complete',
+      done: 12345, total: 12345, state: 'done', error: null,
+      startedAt: Date.now() - 5000, finishedAt: Date.now(),
+      canRevealLocal: true, hasLocalPath: true, parentFileId: null, parentPath: null,
+      canCancel: false, canCleanup: false,
+    }]
+    await new Promise((r) => setTimeout(r, 1200))
+    await h.settle(20)
+
+    const host2 = h.renderTree()
+    const cardText = JSON.stringify(h.byClass(host2, 'mc-exDropProgress'))
+    assert.ok(cardText.length > 2, '完成时卡片应该还在（显示「已下载」）')
+    assert.doesNotMatch(cardText, /中止/, '传完了还挂着「中止」按钮')
+  })
+
+  test('中止后有残留 → 出现「删除」；点了同时清本地和远端', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'big.bin', size: 2000000, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    const host = await h.mount()
+    h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+    await h.settle(10)
+
+    // 用户中止了 → 宿主那边任务变成 cancelled，且磁盘上留了半成品
+    h.backend.jobs = [{
+      id: 'job-1', kind: 'download', label: 'big.bin', phase: 'download',
+      done: 500000, total: 2000000, state: 'cancelled', error: '已取消',
+      startedAt: Date.now() - 5000, finishedAt: Date.now(),
+      canRevealLocal: false, hasLocalPath: true, parentFileId: null, parentPath: null,
+      canCancel: false, canCleanup: true, partialCount: 1,
+    }]
+    await new Promise((r) => setTimeout(r, 1200))
+    await h.settle(20)
+
+    let host2 = h.renderTree()
+    let cardText = JSON.stringify(h.byClass(host2, 'mc-exDropProgress'))
+    assert.match(cardText, /删除/, '中止后没有「删除」按钮：' + cardText.slice(0, 400))
+    assert.doesNotMatch(cardText, /中止/, '中止之后不该还挂着「中止」')
+
+    const delBtn = h.byClass(host2, 'mc-urlLineBtnDanger')[0]
+    assert.ok(delBtn, '找不到「删除」按钮节点')
+
+    h.calls.length = 0
+    delBtn.props.onClick({ stopPropagation() {} })
+    await h.settle(10)
+
+    const local = h.calls.find((c) => c.path.startsWith('/api/dsh-mcloud/transfer/cleanup'))
+    const remote = h.calls.find((c) => c.path.startsWith('/api/dsh-mcloud/transfer/cleanup-remote'))
+    assert.ok(local, '没有清本地残留：' + JSON.stringify(h.calls.map((c) => c.path)))
+    assert.ok(remote, '没有清远端残留：' + JSON.stringify(h.calls.map((c) => c.path)))
+  })
+
+  test('有残留的行不排「自动消失」定时器（否则半成品再也删不掉）', () => {
+    /**
+     * 这条用源码级断言，理由：失败行的 linger 是 12 秒，行为测试要等 13 秒
+     * 才能验证「它没消失」，整个 suite 已经 70+ 秒，再加十几秒不值得。
+     *
+     * 而且「排没排定时器」正是要守的那个**因果**：一旦排了，12 秒后行就没了，
+     * 而那时宿主那边的 .part 文件还在，用户再也没有入口去删它。
+     *
+     * A/B 已验证：把 `if (settledRow && settledRow.canCleanup === true) continue`
+     * 改成恒 false，这条立刻变红。
+     */
+    const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    const at = src.indexOf('function syncUrlItemsWithJobs')
+    assert.ok(at > 0, '找不到 syncUrlItemsWithJobs')
+    const body = src.slice(at, at + 2600)
+    assert.match(
+      body,
+      /settledRow\.canCleanup === true\) continue/,
+      '有残留的行没有跳过自动消失 —— 12 秒后半成品就再也删不掉了',
+    )
+    // 而且必须在 scheduleUrlItemDrop 之前跳过
+    const skipAt = body.indexOf('canCleanup === true) continue')
+    const dropAt = body.indexOf('scheduleUrlItemDrop(')
+    assert.ok(skipAt > 0 && dropAt > 0 && skipAt < dropAt, '跳过的位置在 scheduleUrlItemDrop 之后，等于没跳')
+  })
+})
+
+// ================================================================
+// 0.6.3 第 2 条：切到对话再切回来，卡片不能丢
+// ================================================================
+describe('0.6.3：切标签回来进度卡还在', () => {
+  test('重新挂载时，把还在跑的宿主任务补成进度卡', async () => {
+    const h = createHarness()
+    // 宿主那边有个正在跑的任务（模拟「用户切走标签，任务还在跑」）
+    h.backend.jobs = [{
+      id: 'orphan-1', kind: 'download', label: 'still-running.bin', phase: 'download',
+      done: 300000, total: 1000000, state: 'running', error: null,
+      startedAt: Date.now() - 8000, finishedAt: null,
+      canRevealLocal: false, hasLocalPath: true, parentFileId: null, parentPath: null,
+      canCancel: true, canCleanup: false,
+    }]
+    h.backend.items = []
+
+    // 全新挂载 = 切走标签再切回来（组件 state 全丢，只有宿主任务还在）
+    const host = await h.mount()
+    await h.settle(12)
+
+    const cardText = JSON.stringify(h.byClass(host, 'mc-exDropProgress'))
+    assert.ok(cardText.length > 2, '切回来后进度卡没了（这正是用户报的 bug）')
+    assert.match(cardText, /still-running\.bin/, '补出来的卡片没有任务名：' + cardText.slice(0, 300))
+    assert.match(cardText, /下载中/, '补出来的卡片方向不对：' + cardText.slice(0, 300))
+    assert.match(cardText, /30%/, '补出来的卡片没显示真实进度：' + cardText.slice(0, 300))
+  })
+
+  test('切回来补的卡片也带「中止」按钮，并且能中止', async () => {
+    const h = createHarness()
+    h.backend.jobs = [{
+      id: 'orphan-2', kind: 'upload', label: 'up.bin', phase: 'upload',
+      done: 500, total: 1000, state: 'running', error: null,
+      startedAt: Date.now() - 3000, finishedAt: null,
+      canRevealLocal: false, hasLocalPath: false, parentFileId: '/', parentPath: null,
+      canCancel: true, canCleanup: false,
+    }]
+    h.backend.items = []
+
+    const host = await h.mount()
+    await h.settle(12)
+
+    const cardText = JSON.stringify(h.byClass(host, 'mc-exDropProgress'))
+    assert.match(cardText, /上传中/, '补出来的卡片方向不对：' + cardText.slice(0, 300))
+    assert.match(cardText, /中止/, '补出来的卡片没有「中止」按钮')
+
+    const cancelBtn = h.byClass(host, 'mc-urlLineBtn').find(
+      (b) => (b.children || []).join('').includes('中止'),
+    )
+    assert.ok(cancelBtn, '找不到「中止」按钮')
+    h.calls.length = 0
+    cancelBtn.props.onClick({ stopPropagation() {} })
+    await h.settle(10)
+    const call = h.calls.find((c) => c.path.startsWith('/api/dsh-mcloud/transfer/cancel'))
+    assert.ok(call, '补出来的卡片点「中止」没反应')
+    assert.equal(call.body.jobId, 'orphan-2')
+  })
+
+  test('已经结束的任务不会被补成卡片（切回来不弹一堆历史）', async () => {
+    const h = createHarness()
+    h.backend.jobs = [{
+      id: 'old-1', kind: 'download', label: 'old.zip', phase: 'complete',
+      done: 10, total: 10, state: 'done', error: null,
+      startedAt: Date.now() - 60000, finishedAt: Date.now() - 50000,
+      canRevealLocal: true, hasLocalPath: true, parentFileId: null, parentPath: null,
+      canCancel: false, canCleanup: false,
+    }]
+    h.backend.items = []
+
+    const host = await h.mount()
+    await h.settle(12)
+    assert.equal(
+      h.byClass(host, 'mc-exDropProgress').length,
+      0,
+      '切回来把已完成的历史任务也弹成卡片了',
+    )
+  })
+})
+// ================================================================
+// 0.6.4：下载时右上角只能有一张卡（不能弹出两个相同进度）
+// ================================================================
+describe('0.6.4：进度卡不能重复', () => {
+  /**
+   * 0.6.3 的真实 bug：下载时弹出两个一模一样的进度条。
+   *
+   * 时序：downloadFile 先 push 一行（没有 jobId）
+   *   → startJob 的 .then 里 fetchTransfers()
+   *     → adoptOrphanJobs 看到 running 任务、找不到对应行 → 补一行
+   *   → bindUrlItemJob 才把第一行接上同一个 jobId
+   * 两行同 jobId → 界面上两个相同进度。
+   */
+  test('双击下载：右上角只有一行进度，不能出现两行', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'dup.bin', size: 5000, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    try {
+      const host = await h.mount()
+      h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+      await h.settle(14)
+
+      const host2 = h.renderTree()
+      const lines = h.byClass(host2, 'mc-urlLine')
+      assert.equal(
+        lines.length,
+        1,
+        '下载时出现了 ' + lines.length + ' 行进度（应该只有 1 行）：' +
+          JSON.stringify(lines.map((n) => JSON.stringify(n).slice(0, 120))),
+      )
+    } finally {
+      /**
+       * 🔴 必须卸载：假后端让任务一直是 running，1 秒一次的轮询
+       * setInterval 会挂住 Node 进程（表现是「测试全绿但进程不退出」）。
+       * 这不是被测代码的问题 —— 真实浏览器里切走标签就停了。
+       */
+      h.unmountView()
+    }
+  })
+
+  test('同一个 jobId 不会被画成两行（即使接管逻辑和 bind 撞车）', async () => {
+    const h = createHarness()
+    h.backend.items = [
+      { id: 'd1', name: 'dup2.bin', size: 5000, type: 'file', updatedAt: '2026-11-03 10:00:00' },
+    ]
+    try {
+      const host = await h.mount()
+      h.byClass(host, 'mc-exRow')[0].props.onDoubleClick()
+      await h.settle(14)
+      // 再多轮询几轮，确保不会越轮询越多
+      await new Promise((r) => setTimeout(r, 2500))
+      await h.settle(20)
+
+      const lines = h.byClass(h.renderTree(), 'mc-urlLine')
+      assert.equal(lines.length, 1, '轮询几轮后变成了 ' + lines.length + ' 行')
+    } finally {
+      h.unmountView()
+    }
+  })
+
+  test('自己起的任务不会被当成「孤儿」接管（认领必须早于 fetchTransfers）', () => {
+    /**
+     * 源码级断言：守的是**顺序**这个因果 —— claimJobId 必须在 fetchTransfers 之前。
+     * 顺序反了就会出现「两个相同进度」，而单纯的行为断言在假后端下有时序偶然性，
+     * 所以这里把顺序本身钉住。
+     */
+    const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    const at = src.indexOf('function startJob(')
+    assert.ok(at > 0, '找不到 startJob')
+    const body = src.slice(at, at + 3000)
+    const claimAt = body.indexOf('claimJobId(jobId)')
+    const fetchAt = body.indexOf('return fetchTransfers()')
+    assert.ok(claimAt > 0, 'startJob 里没有认领 jobId —— 会被当成孤儿再补一行')
+    assert.ok(fetchAt > 0, '找不到 startJob 里的 fetchTransfers')
+    assert.ok(claimAt < fetchAt, 'claimJobId 在 fetchTransfers 之后 —— 又会补出第二行')
+
+    // 接管逻辑必须跳过自己认领过的
+    const adoptAt = src.indexOf('function adoptOrphanJobs')
+    const adoptBody = src.slice(adoptAt, adoptAt + 2000)
+    assert.match(adoptBody, /isJobClaimed\(job\.id\)/, '接管逻辑没跳过自己起的任务')
   })
 })

@@ -84,14 +84,31 @@ describe('第三轮 第 2 条：下载禁止借用「上传 / 已上传」文案
     const dl = functionBody('downloadFile')
     assert.match(dl, /dir: 'down'/, '下载没有给进度行标记方向')
 
-    // updateUrlItem 必须把 dir 一起搬过去，否则进度一更新就退回「上传」
+    /**
+     * 0.6.2 起 updateUrlItem 不再逐字段手抄，而是走 URL_ITEM_FIELDS 白名单
+     * （字段从 5 个涨到 17 个，手抄一定会漏）。所以这里断言两件事：
+     *   · 白名单里必须有 dir / kind；
+     *   · updateUrlItem 必须按白名单整表复制，而不是只挑几个。
+     */
+    const fields = /var URL_ITEM_FIELDS = \[([\s\S]*?)\]/.exec(CLIENT_SRC)
+    assert.ok(fields, '找不到 URL_ITEM_FIELDS 白名单')
+    for (const field of ['dir', 'kind', 'state', 'percent']) {
+      assert.match(fields[1], new RegExp("'" + field + "'"), '白名单里漏了 ' + field)
+    }
     const up = functionBody('updateUrlItem')
-    assert.match(up, /dir: entry\.dir/, 'updateUrlItem 丢了 dir —— 更新进度后文案会退回「上传」')
+    assert.match(up, /URL_ITEM_FIELDS/, 'updateUrlItem 没有按白名单复制字段')
+    assert.match(up, /entry\[field\]/, 'updateUrlItem 没有把旧值搬过去')
+    assert.match(up, /commitUrlItems\(/, 'updateUrlItem 没走统一提交口')
   })
 
   test('文案按方向二选一，不再是写死的上传', () => {
+    // 方向判据收敛成一个函数（0.6.2），renderUrlLines / 标题都只认它
+    const isDown = functionBody('urlLineIsDown')
+    assert.match(isDown, /entry\.dir === 'down'/, '判据里没有 dir')
+    assert.match(isDown, /entry\.kind === 'download'/, '没有按宿主任务的 kind 兜底')
+
     const lines = functionBody('renderUrlLines')
-    assert.match(lines, /entry\.dir === 'down'/, '渲染时没有判断方向')
+    assert.match(lines, /urlLineIsDown\(entry\)/, '渲染时没有用统一的方向判据')
     assert.match(lines, /urlDownloadDone/, '没有「已下载」文案')
     assert.match(lines, /urlDownloading/, '没有「下载中」文案')
 

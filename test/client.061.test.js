@@ -93,10 +93,15 @@ describe('第二轮 第 4 条：下载也有进度卡', () => {
   test('downloadFile 会往 urlItems 里塞进度行（和上传同一张卡）', () => {
     const at = CLIENT_SRC.indexOf('function downloadFile')
     assert.ok(at > 0, '找不到 downloadFile')
-    const body = CLIENT_SRC.slice(at, at + 1800)
+    /**
+     * 0.6.2 起这张卡不再「起任务就写 100%」，而是把进度行接到宿主任务上
+     * （bindUrlItemJob），由轮询灌真实 done/total。所以窗口放宽，并断言新结构：
+     * 推进行 + 挂 jobId + 失败时排自动消失。
+     */
+    const body = CLIENT_SRC.slice(at, at + 3600)
     assert.match(body, /pushUrlItem\(/, '下载没有推进度行')
-    assert.match(body, /updateUrlItem\(/, '下载没有更新进度')
-    assert.match(body, /scheduleUrlItemDrop\(/, '下载完成后没有自动消失')
+    assert.match(body, /bindUrlItemJob\(/, '下载的进度行没有接到宿主任务上（进度就只能是假的）')
+    assert.match(body, /scheduleUrlItemDrop\(/, '下载失败后没有自动消失')
   })
 
   test('上传和下载共用同一个进度卡容器', () => {
