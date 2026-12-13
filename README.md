@@ -14,7 +14,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| DeepSeek Harness | **>= 0.2.1-rc.5，< 0.3.0** |
+| DeepSeek Harness | **>= 0.2.1-rc.5，< 0.4.0** |
 | Node.js | >= 22 |
 | 系统 | Windows |
 
@@ -51,7 +51,7 @@ dsh plugin --profile desktop add github:GIYN-S/dsh-mcloud
 或下载 Release 里的 tgz：
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.2/dsh-mcloud-0.6.2.tgz
+dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.3/dsh-mcloud-0.6.3.tgz
 ```
 
 本地开发用 link：
