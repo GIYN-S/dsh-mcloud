@@ -4001,30 +4001,39 @@ describe('0.6.2 第 1 条：下载时右上角卡片的方向文案', () => {
     h.backend.items = [
       { id: 'd1', name: 'a.zip', size: 12345, type: 'file', updatedAt: '2026-11-03 10:00:00' },
     ]
-    const host = await h.mount()
+    try {
+      const host = await h.mount()
 
-    const row = h.byClass(host, 'mc-exRow')[0]
-    assert.ok(row, '没有渲染出文件行')
-    row.props.onDoubleClick()
-    await h.settle(10)
+      const row = h.byClass(host, 'mc-exRow')[0]
+      assert.ok(row, '没有渲染出文件行')
+      row.props.onDoubleClick()
+      await h.settle(10)
 
-    const host2 = h.renderTree()
-    const cards = h.byClass(host2, 'mc-exDropProgress')
-    assert.equal(cards.length, 1, '下载没有弹出右上角进度卡')
+      const host2 = h.renderTree()
+      const cards = h.byClass(host2, 'mc-exDropProgress')
+      assert.equal(cards.length, 1, '下载没有弹出右上角进度卡')
 
-    /**
-     * 标题要单独断言。只查整张卡的文本是不够的 —— 卡片里还有每行的
-     * 「下载中 xxx」，所以标题写死成「上传」时整卡文本仍然含「下载中」，
-     * 测试就绿了（A/B 实测：把标题改回 t('upload') 这条不红）。
-     */
-    const titleNode = h.byClass(host2, 'mc-exDropProgressTitle')[0]
-    assert.ok(titleNode, '进度卡没有标题节点')
-    assert.equal(titleNode.children.join(''), '下载中', '卡片标题不是「下载中」：' + titleNode.children.join(''))
+      /**
+       * 标题要单独断言。只查整张卡的文本是不够的 —— 卡片里还有每行的
+       * 「下载中 xxx」，所以标题写死成「上传」时整卡文本仍然含「下载中」，
+       * 测试就绿了（A/B 实测：把标题改回 t('upload') 这条不红）。
+       */
+      const titleNode = h.byClass(host2, 'mc-exDropProgressTitle')[0]
+      assert.ok(titleNode, '进度卡没有标题节点')
+      assert.equal(titleNode.children.join(''), '下载中', '卡片标题不是「下载中」：' + titleNode.children.join(''))
 
-    const cardText = JSON.stringify(cards[0])
-    assert.match(cardText, /下载中/, '卡片上没有「下载中」：' + cardText.slice(0, 300))
-    assert.doesNotMatch(cardText, /上传中/, '下载的卡片里出现了「上传中」')
-    assert.doesNotMatch(cardText, /已上传/, '下载的卡片里出现了「已上传」')
+      const cardText = JSON.stringify(cards[0])
+      assert.match(cardText, /下载中/, '卡片上没有「下载中」：' + cardText.slice(0, 300))
+      assert.doesNotMatch(cardText, /上传中/, '下载的卡片里出现了「上传中」')
+      assert.doesNotMatch(cardText, /已上传/, '下载的卡片里出现了「已上传」')
+    } finally {
+      /**
+       * 🔴 必须卸载：这条会起一个真的下载任务，宿主任务一直是 running，
+       * 1 秒一次的轮询 interval 会把 Node 进程一直挂着（表现是「测试全绿但
+       * 进程不退出」，整包 --test 会卡死 —— 实测卡了 3 分钟以上）。
+       */
+      h.unmountView()
+    }
   })
 
   test('卡片标题读的是统一的方向判据，不是写死的 t(upload)', () => {
