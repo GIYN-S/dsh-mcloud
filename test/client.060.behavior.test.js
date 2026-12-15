@@ -177,6 +177,8 @@ function createHarness() {
     undefined,
   }
   sandbox.globalThis = sandbox
+  // 0.6.5 问题 1：宿主注入的请求令牌（测试用固定值）
+  sandbox.__DSH_MCLOUD_HTTP_TOKEN__ = 'test-http-token'
   vm.createContext(sandbox)
   vm.runInContext(SRC, sandbox, { filename: 'client.js' })
 

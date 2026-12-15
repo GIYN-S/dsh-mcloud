@@ -5,6 +5,11 @@ node_modules/
 # 本地凭据（绝对不要提交）
 authorization.dpapi
 authorization.json
+authorization.enc
+saved-login.dpapi
+saved-login.enc
+*.key
+*.key.dpapi
 access-token.dpapi
 access.token
 *.dpapi
@@ -12,9 +17,8 @@ access.token
 .env
 .env.*
 
-# 传输记录（⚠️ 0.4.0 起会落盘，里面带本机绝对路径 + Windows 用户名）
-# 形如 {"transfers":[{"localPath":"C:\\Users\\<名字>\\Downloads\\..."}]}
-# 它和凭据放在同一个目录，但文件名不在上面的白名单里 —— 曾经漏过。
+# 传输记录（0.4.0 起会落盘；0.6.5 起本机路径字段改为 AES-256-GCM 信封，
+# 但文件里仍有文件名 / 远端目录等元数据，一样绝不提交）
 transfers.json
 transfers.json.tmp-*
 *.transfers.json

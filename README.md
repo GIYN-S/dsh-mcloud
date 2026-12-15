@@ -51,7 +51,7 @@ dsh plugin --profile desktop add github:GIYN-S/dsh-mcloud
 或下载 Release 里的 tgz：
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.4/dsh-mcloud-0.6.4.tgz
+dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.5/dsh-mcloud-0.6.5.tgz
 ```
 
 本地开发用 link：
@@ -82,7 +82,8 @@ dsh plugin --profile desktop add "link:/path/to/dsh-mcloud"
 在「账号密码」页签填手机号/邮箱和密码。
 
 - **密码默认只用一次**，登录成功后立刻丢弃
-- 勾选「**记住密码**」才会保存，用 Windows DPAPI 加密存在本机
+- 勾选「**记住密码**」才会保存：密码与令牌**分开存两个文件**，各自加密（Windows DPAPI；
+  macOS / Linux 用本机密钥 AES-256-GCM）
 
 ### 退出登录
 
@@ -90,8 +91,15 @@ dsh plugin --profile desktop add "link:/path/to/dsh-mcloud"
 
 ### 凭据存在哪
 
-`%USERPROFILE%\.dsh-mcloud\authorization.dpapi` —— 当前用户的 DPAPI 加密，
-换用户或换机器都解不开。想换位置在配置里写 `credentialDir`。
+- Windows：`%USERPROFILE%\.dsh-mcloud\authorization.dpapi`（令牌）与
+  `saved-login.dpapi`（记住的账号密码，仅勾选后才存在）—— 当前用户的 DPAPI 加密，
+  换用户或换机器都解不开。
+- macOS / Linux：`authorization.enc` 与 `saved-login.enc`，AES-256-GCM 加密，
+  密钥由「机器 + 用户」指纹经 scrypt 包裹后单独存放（`.key`）；
+  旧版的明文 `authorization.json` 会在首次读取时自动迁移并删除。
+
+想换位置在配置里写 `credentialDir`。`/status` 只回报凭据**怎么存的**
+（`credentialStorage: { encrypted, backend, warning }`），不回任何路径或密钥。
 
 **不要把凭据贴到 Issue、聊天记录或截图里。**
 
@@ -144,7 +152,9 @@ dsh plugin --profile desktop add "link:/path/to/dsh-mcloud"
   不会假装已经完成；服务端最终失败会明确报错。
 - **分享**：弹出分享设置（要不要提取码、有效期长期 / 1 天 / 7 天），
   创建完给出链接与提取码，可以一键复制「链接 + 提取码」。
-  ⚠️ 取消分享目前只能去 139 网页端「我的分享」里删（插件只负责创建链接）。
+  命令栏的「**我的分享**」可以列出已创建的分享（链接 / 提取码 / 有效期），
+  并**逐条取消**；取消失败会明确报错，不会假装成功。
+  长期分享创建时会多一次确认（它会一直有效到你手动取消）。
 - 窗口窄的时候按钮只留图标（悬停有提示）。
 
 > 剪贴板只在当前这次会话/这个面板实例里有效；刷新页面会清空。
@@ -247,6 +257,8 @@ dsh plugin --profile desktop add "link:/path/to/dsh-mcloud"
   config:
     credentialDir: '/custom/credential/dir'   # 凭据目录
     enableWrites: false                        # 设为 false 则关闭写入审批闸（不建议）
+    downloadDir: '/custom/downloads'          # 默认下载目录（也是删除残留的授权根）
+    maxUploadBodyBytes: 10737418240            # 拖拽/选文件上传的请求体上限，默认 10 GB
     # 仅当你在 DSH 前面挂了反代 / 用自定义域名访问时才需要：
     allowedAuthorities: ['dsh.example.com']
 ```
@@ -261,12 +273,16 @@ DSH 的 `webServer.register` 只按路径分发、**不做** Host / Origin 准�
   且端口要对得上监听器；
 - **Origin** 必须与 Host 同源，`null` 直接拒；
 - **`Sec-Fetch-Site: cross-site`** 一票否决。
+- **逐请求令牌**（0.6.5 问题 1）：宿主启动时生成随机令牌，经 DSH 的启动注入
+  下发到页面里的 `globalThis.__DSH_MCLOUD_HTTP_TOKEN__`；前端每条请求带
+  `x-dsh-mcloud-token`，宿主用定长比较校验，不匹配回 401。令牌不落盘、不进 URL。
 
-这挡住的是 DNS rebinding 和「你用浏览器打开恶意网页、它替你打本机接口」这两类攻击。
+前三道挡住的是 DNS rebinding 和「你用浏览器打开恶意网页、它替你打本机接口」；
+令牌这一层挡住的是**本机任意程序伪造请求头直接调接口**。
 注意 `x-dsh-mcloud: 1` 这个请求头**只是标记，不是安全边界** —— 任何网页都能自己加，
-真正起作用的是上面三条。
+真正起作用的是上面四条。
 
-`npm test` 跑安全回归（24 项，含 4 条攻击路径）。
+`npm test` 跑安全回归（373 项，含令牌鉴权、上传体上限、上传地址白名单等）。
 
 ## 文件结构
 
@@ -325,13 +341,17 @@ test/                安全回归测试（node --test）
 
 ### 4. 数据与隐私
 
-- **你的凭据只存在你自己的机器上**，使用 Windows DPAPI（当前用户级）加密，
+- **你的凭据只存在你自己的机器上**：Windows 用 DPAPI（当前用户级），
+  macOS / Linux 用本机密钥 AES-256-GCM（密钥由机器+用户指纹包裹），
   不会上传到任何第三方服务器，本项目的开发者也无法获取。
+- 传输记录 `~/.dsh-mcloud/transfers.json` 里的本机路径字段（`localPath` /
+  `partialPaths` / `currentFile`）以 AES-256-GCM 信封存放，盘上不是明文。
 - 插件只与 `*.yun.139.com`、`*.10086.cn`（登录）及文件 CDN 通信，
   **不含任何统计、埋点或遥测代码**。
 - 账号在界面上以脱敏形式显示：**只露手机号后四位**（`*******1234`），
   脱敏在宿主（服务端返回）那一层完成，界面隐藏不算数。
-- ⚠️ **但请注意**：本项目对凭据的保管仅做到「本机 DPAPI 加密」这一层。
+- ⚠️ **但请注意**：本项目对凭据的保管只做到「本机加密」这一层（Windows DPAPI；
+  其它系统没有接系统钥匙串，是本机绑定密钥）。
   如果你的电脑本身被入侵、被他人物理接触、或登录了不受信任的账号环境，
   凭据仍可能被读取。**请自行评估你所在环境的安全水平。**
 

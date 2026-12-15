@@ -6,7 +6,8 @@
 
 | 插件版本 | 支持的 DeepSeek Harness | 支持的 Node |
 | --- | --- | --- |
-| **0.6.4** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
+| **0.6.5** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
+| 0.6.4 | >= 0.2.1-rc.5，< 0.4.0 | >= 22 |
 | 0.6.3 | >= 0.2.1-rc.5，< 0.4.0 | >= 22 |
 | 0.6.2 | >= 0.2.1-rc.5，< 0.3.0 | >= 22 |
 | 0.6.1 | >= 0.2.1-rc.5，< 0.3.0 | >= 22 |
@@ -34,6 +35,102 @@
 > 这两个较新的宿主 API，因此下限是 `0.2.1-rc.5`。
 > 上界放宽到 `0.4.0`：0.6.3 起已验证在 0.3.0-rc.1 上可用（`conversation.view` / `tools/pre-execute` / `webServer.register` 均未变）。
 > 用 `dsh plugin --profile <name> list` 查看你的 DSH 版本。
+
+---
+
+## 0.6.5
+
+**把 0.6.2 遗留的 10 条安全 / 卫生问题全部修掉。**
+
+0.6.2 的审计报告列了 10 条残留（1 条中风险、9 条低风险），结论是「不影响升级，修不修由 DSH 定」。
+这一版把它们逐条落地：每一条都配了**真路由 / 真文件系统**的回归测试，不是文案改动。
+
+### 修复
+
+- 🔴 **问题 1（中）：本机接口没有独立鉴权 → 每个宿主一个随机令牌，逐请求校验**
+
+  以前 `/api/dsh-mcloud/*` 只有「环回 + Host/Origin/Sec-Fetch-Site」三道闸。
+  它们挡得住跨站网页和局域网，但**挡不住本机任意程序** —— 那种请求的
+  `remoteAddress` 也是 127.0.0.1，几个头随手就能伪造。
+
+  现在宿主启动时生成 32 字节随机令牌（`base64url`），经 DSH 的启动注入
+  （`webserver/index-inject` 的 `global` 行，Desktop 的 IPC 启动载荷与网页版
+  index 渲染共用这张表）下发成 `globalThis.__DSH_MCLOUD_HTTP_TOKEN__`；
+  前端每条请求（含 `/upload-body` 的 XHR）带 `x-dsh-mcloud-token`，
+  宿主用 `timingSafeEqual` 定长比较，不匹配回 401。
+
+  令牌**不落盘、不进 URL、不打日志**；`x-dsh-mcloud: 1` 仍然只是标记，不是边界。
+  网页部署里同时挂 `tapIndex` 变换（两条通道赋同一个值，幂等）。
+
+- **问题 2：`/upload-body` 没有大小上限**
+
+  以前请求体多大就写多少临时文件。现在默认 10 GB 上限
+  （`config.maxUploadBodyBytes` / `DSH_MCLOUD_MAX_UPLOAD_BYTES` 可覆盖），
+  **边流边计数**：声明超限直接 413 不写盘；chunked 超限立刻停写、删临时文件、回 413。
+
+- **问题 3：`putRange` 接受 `http:` 分片上传地址**
+
+  只允许 `https:`，且 host 必须在 139 域名白名单（`*.yun.139.com` / `*.10086.cn`）。
+  联调需要明文时得同时显式开 `allowInsecureUploads` + `allowAnyUploadHost`（默认都关）。
+
+- **问题 4：非 Windows 凭据是明文 JSON → 本机密钥加密 + 自动迁移**
+
+  `authorization.json` 只作为旧格式被读一次：读出来立刻用 AES-256-GCM
+  加密写到 `authorization.enc` 并删掉旧文件，用户不用重新登录。
+  Windows 仍走 DPAPI（不变）。密钥文件本身也加密（非 Windows 用「机器+用户」指纹
+  scrypt 包一层），文件 0600、目录 0700。
+  `/status.credentialStorage` 如实回报 `{encrypted, backend, warning}`，
+  登录页在非 Windows 上显示「凭据由本机密钥加密，并非系统钥匙串」。
+
+- **问题 5：记住密码时邮箱密码与令牌同处一个文件**
+
+  令牌与账号密码拆成两个文件（`authorization.*` / `saved-login.*`），
+  旧文件里同处的密码会被拆出来单独加密保存。新增 `/login/saved/clear`
+  只删密码、保留登录态；`update()` 在令牌续期 / 扫码登录时**保留**已存密码。
+
+- **问题 6：`transfers.json` 明文存本机绝对路径**
+
+  `localPath` / `partialPaths` / `currentFile` 在盘上改为
+  `dsh-mcloud-secret:v1:…` 信封（AES-256-GCM，AAD 绑字段名），
+  盘上看不到 `C:\Users\<名字>\…`。其余元数据保持可读，方便排障。
+  旧 version 1 文件照读，下次写盘自动升到 version 2。
+
+- **问题 7：删除失败的回滚比移动弱，条目「假消失」**
+
+  `runMutation()` 现在接受失败回滚回调；删除失败会把摘掉的条目
+  **按原位置放回列表**，并明确报「删除失败，文件已恢复显示：…」，
+  不再只靠 `reload()`（它自己也可能失败 / 撞上索引滞后）。
+  顺手改掉那句与代码不符的注释。
+
+- **问题 8：分享只有创建入口 → 新增「我的分享」列表 + 逐条取消**
+
+  新增 `/share/list`（`qryType=1` 我分享的 / `2` 分享给我的）与
+  `/share/cancel`；命令栏多一个「我的分享」入口，弹层里显示链接、
+  提取码、有效期（长期 / 到期 / 已过期 / 已失效），可逐条取消。
+  取消**只有服务端确认成功才摘行**，失败保留并报原因。
+  长期分享创建时多一次确认提示。
+
+- **问题 9：`/status` 返回默认下载目录的完整路径**
+
+  改为 `hasDefaultDownloadDir` + `defaultDownloadDirName`
+  （只回末级目录名）。完整路径只在第一次「打开下载目录」时由
+  `/reveal-download-folder` 回一次（写权限路由），之后前端记住。
+  相对路径的下载落点统一兜回默认下载目录，不再按进程 cwd 落盘。
+
+- **问题 10：删残留时没校验路径在下载目录内**
+
+  `cleanupJobPartials()` 现在只删**下载目录内**的 `.part-xxxx` 与空目录
+  （`path.resolve` 后判 `isInside`），下载目录外的路径一律跳过并计入 `skipped`。
+  ⚠️ 授权根只有下载目录本身（默认值或 `config.downloadDir`），
+  **不再**把任务记录里的 `localPath` 当根 —— 那个值同样来自可能被篡改的文件。
+
+### 说明
+
+- 新增 `lib/local-secrets.js`（本机密钥 + AES-GCM 信封），
+  凭据 / 传输记录共用同一套；`dispose()` 会抹掉内存里的密钥。
+- 新增可选配置：`maxUploadBodyBytes`、`downloadDir`。
+- 测试从 339 增至 373 条，新增 `residuals.065` / `client.rollback.065` /
+  `client.sharelist.065` / `client.token.065` 四组，全绿。
 
 ---
 

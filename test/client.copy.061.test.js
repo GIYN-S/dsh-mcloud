@@ -182,9 +182,14 @@ function createHarness(options = {}) {
 
   /**
    * 把长定时器压到 ~2ms：复制状态轮询默认 3 秒一轮，真等会把测试拖到分钟级。
-   * 只压「>= 20ms」的，短定时器（进度、提示）保持原样。
+   * 只压「20ms ~ 5s」这一段：
+   *   · 短定时器（进度、提示刷新）保持原样；
+   *   · **5000ms 的提示自身存活时间不能压** —— 压成 2ms 时，「已粘贴」这条提示会在
+   *     两次渲染之间（每次渲染间隔 ~4ms）就消失，`collectNotices` 采样不到，
+   *     于是「轮询到 Succeed 才显示已粘贴」这条用例随机变红（实测 10 次里挂 3~4 次）。
+   *     这是测试脚手架的采样问题，不是产品行为。
    */
-  const fastTimeout = (fn, ms) => setTimeout(fn, ms > 0 && ms >= 20 ? 2 : ms)
+  const fastTimeout = (fn, ms) => setTimeout(fn, ms >= 20 && ms < 5000 ? 2 : ms)
 
   const sandbox = {
     window: win,
@@ -207,6 +212,8 @@ function createHarness(options = {}) {
     undefined,
   }
   sandbox.globalThis = sandbox
+  // 0.6.5 问题 1：宿主注入的请求令牌（测试用固定值）
+  sandbox.__DSH_MCLOUD_HTTP_TOKEN__ = 'test-http-token'
   vm.createContext(sandbox)
   vm.runInContext(SRC, sandbox, { filename: 'client.js' })
 
@@ -580,7 +587,7 @@ describe('0.6.1 问题 2：超时 / 失败都不能说「已粘贴」', () => {
     h.render()
     await h.settle(12)
     await copyThenPaste(h)
-    await h.settle(40)
+    await h.settle(90)
 
     const all = h.text()
     assert.match(all, /已粘贴/, '复制真的完成后没有提示「已粘贴」')

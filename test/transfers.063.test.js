@@ -16,6 +16,7 @@ import { test, describe } from 'node:test'
 import { mkdtempSync, writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { TEST_HTTP_TOKEN, HTTP_TOKEN_HEADER } from './http-token.mjs'
 
 const credentialDir = mkdtempSync(join(tmpdir(), 'mcloud-063-test-'))
 process.env.DSH_MCLOUD_CREDENTIAL_DIR = credentialDir
@@ -24,7 +25,12 @@ const { apply } = await import('../lib/index.js')
 
 const TRANSFERS_FILE = join(credentialDir, 'transfers.json')
 
-function mountPlugin() {
+/**
+ * @param config 额外配置。0.6.5 起「删除残留」只允许动**下载目录内**的路径，
+ *   所以这几个用例把 downloadDir 指到它们自己的 workDir
+ *   （任务落点就在那下面），否则会被安全闸正确地跳过。
+ */
+function mountPlugin(config = {}) {
   return new Promise((resolve) => {
     const routes = []
     let server
@@ -60,13 +66,16 @@ function mountPlugin() {
       },
     }
     server.listen(0, '127.0.0.1', () => {
-      apply(ctx, {})
+      apply(ctx, { __testHttpToken: TEST_HTTP_TOKEN, ...config })
       resolve({ server, routes, port: server.address().port })
     })
   })
 }
 
 function send(port, { method = 'GET', path, headers = {}, body }) {
+  if (headers[HTTP_TOKEN_HEADER] === undefined) {
+    headers = { ...headers, [HTTP_TOKEN_HEADER]: TEST_HTTP_TOKEN }
+  }
   return new Promise((resolve, reject) => {
     const req = request(
       { host: '127.0.0.1', port, method, path, headers, setHost: false },
@@ -216,7 +225,8 @@ describe('0.6.3：删除残留', () => {
       partialPaths: [partial, unrelated],
     }])
 
-    const ctx = await mountPlugin()
+    // 0.6.5：残留只允许删下载目录里的；把下载目录指到 workDir
+    const ctx = await mountPlugin({ downloadDir: workDir })
     try {
       const res = await post(ctx.port, '/api/dsh-mcloud/transfer/cleanup', { jobId: 'part-1' })
       const doc = JSON.parse(res.text)
@@ -250,7 +260,7 @@ describe('0.6.3：删除残留', () => {
       partialPaths: [partial],
     }])
 
-    const ctx = await mountPlugin()
+    const ctx = await mountPlugin({ downloadDir: workDir })
     try {
       const { doc } = await listJob(ctx.port, 'run-1')
       assert.equal(doc.job.state, 'error', '上次没跑完的任务应该被标成中断')

@@ -201,6 +201,8 @@ describe('0.6.1 问题 3：真路由上的扫码会话', () => {
         'sec-fetch-site': 'same-origin',
         'content-type': 'application/json',
         'x-dsh-mcloud': '1',
+        // 0.6.5 问题 1：per-request 令牌
+        'x-dsh-mcloud-token': 'test-http-token-0.6.5',
         'content-length': String(Buffer.byteLength(body || '')),
         ...headers,
       },
@@ -244,7 +246,7 @@ describe('0.6.1 问题 3：真路由上的扫码会话', () => {
         on() {},
         inject(names, callback) { callback({ webServer, effect: (factory) => { factory() } }) },
       }
-      apply(ctx, {})
+      apply(ctx, { __testHttpToken: 'test-http-token-0.6.5' })
 
       const started1 = await invoke(find('/api/dsh-mcloud/scan/start'), { body: '{}' })
       started = true

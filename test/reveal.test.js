@@ -15,6 +15,7 @@ import { test, describe, before, after } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { TEST_HTTP_TOKEN, HTTP_TOKEN_HEADER } from './http-token.mjs'
 
 const credentialDir = mkdtempSync(join(tmpdir(), 'mcloud-reveal-test-'))
 process.env.DSH_MCLOUD_CREDENTIAL_DIR = credentialDir
@@ -145,13 +146,16 @@ function mountPlugin() {
     }
 
     server.listen(0, '127.0.0.1', () => {
-      apply(ctx, {})
+      apply(ctx, { __testHttpToken: TEST_HTTP_TOKEN })
       resolve({ server, routes, port: server.address().port })
     })
   })
 }
 
 function send(port, { method = 'GET', path, headers = {}, body }) {
+  if (headers[HTTP_TOKEN_HEADER] === undefined) {
+    headers = { ...headers, [HTTP_TOKEN_HEADER]: TEST_HTTP_TOKEN }
+  }
   return new Promise((resolve, reject) => {
     const req = request(
       { host: '127.0.0.1', port, method, path, headers, setHost: false },

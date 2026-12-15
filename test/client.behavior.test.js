@@ -249,6 +249,8 @@ function createHarness({ source = SRC } = {}) {
     undefined,
   }
   sandbox.globalThis = sandbox
+  // 0.6.5 问题 1：宿主会把随机令牌注入 index.html 的 globalThis；测试里给个固定值
+  sandbox.__DSH_MCLOUD_HTTP_TOKEN__ = 'test-http-token'
   vm.createContext(sandbox)
   vm.runInContext(source, sandbox, { filename: 'client.js' })
 
