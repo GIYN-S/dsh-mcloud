@@ -51,7 +51,7 @@ dsh plugin --profile desktop add github:GIYN-S/dsh-mcloud
 或下载 Release 里的 tgz：
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.5/dsh-mcloud-0.6.5.tgz
+dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.6/dsh-mcloud-0.6.6.tgz
 ```
 
 本地开发用 link：
@@ -282,7 +282,7 @@ DSH 的 `webServer.register` 只按路径分发、**不做** Host / Origin 准�
 注意 `x-dsh-mcloud: 1` 这个请求头**只是标记，不是安全边界** —— 任何网页都能自己加，
 真正起作用的是上面四条。
 
-`npm test` 跑安全回归（373 项，含令牌鉴权、上传体上限、上传地址白名单等）。
+`npm test` 跑安全回归（389 项，含令牌鉴权、上传体上限、上传地址白名单、分享列表请求形状与重签重试等）。
 
 ## 文件结构
 

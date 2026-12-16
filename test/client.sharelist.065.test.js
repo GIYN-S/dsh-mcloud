@@ -89,7 +89,19 @@ function createHarness(options = {}) {
       return json({ ok: true, parentFileId: parent, items: parent === '/' ? backend.items : [], nextCursor: null })
     }
     if (path.startsWith('/api/dsh-mcloud/share/list')) {
-      return json({ ok: true, shares: backend.shares, total: backend.shares.length, offset: 0, limit: 50, qryType: 1 })
+      const q = path.includes('?') ? path.slice(path.indexOf('?')) : ''
+      const sp = new URLSearchParams(q)
+      const off = Number(sp.get('offset')) || 0
+      const lim = Number(sp.get('limit')) || 50
+      const qryType = Number(sp.get('qryType')) || 1
+      return json({
+        ok: true,
+        shares: backend.shares.slice(off, off + lim),
+        total: backend.shares.length,
+        offset: off,
+        limit: lim,
+        qryType,
+      })
     }
     if (path.startsWith('/api/dsh-mcloud/share/cancel')) {
       if (cancelShouldFail) return json({ ok: false, error: '取消分享失败（测试模拟）' }, 400)
@@ -297,5 +309,77 @@ describe('0.6.5 问题 8：我的分享（列表 + 取消）', () => {
       0,
       '「分享给我的」里不该出现「取消分享」',
     )
+  })
+
+  // ---------------- 0.6.6：翻页 / 提示 / 空态 ----------------
+
+  test('超过一页时显示「加载更多」，点它按 offset=已拉取条数 继续拉并追加', async () => {
+    const all = []
+    for (let i = 0; i < 103; i += 1) {
+      all.push({
+        linkId: 'L-' + i,
+        name: '分享-' + i,
+        url: 'https://yun.139.com/share/L-' + i,
+        code: '',
+        withPassword: false,
+        expireAt: null,
+        expireAtMs: null,
+        expired: false,
+        invalid: false,
+        active: true,
+        type: 'file',
+        fileCount: 0,
+      })
+    }
+    const h = createHarness({ shares: all })
+    h.render()
+    await h.settle(10)
+    await openMine(h)
+
+    const listCalls = () => h.calls.filter((c) => c.path.startsWith('/api/dsh-mcloud/share/list'))
+    assert.equal(listCalls().length, 1)
+    assert.match(listCalls()[0].path, /offset=0/)
+    assert.equal(h.byClass('mc-shareField').length, 50, '首页应只显示 50 条')
+    assert.match(h.text(), /共 103 条/, '没有显示总条数')
+
+    const more = h.findAll((n) => n.type === 'button' && String(n.props.className || '').includes('mc-btn') && JSON.stringify(n).includes('加载更多'))[0]
+    assert.ok(more, '超过一页时没有「加载更多」按钮')
+    more.props.onClick({})
+    await h.settle(10)
+
+    assert.equal(listCalls().length, 2)
+    assert.match(listCalls()[1].path, /offset=50/, '第二页 offset 不对')
+    assert.match(listCalls()[1].path, /limit=50/)
+    assert.equal(h.byClass('mc-shareField').length, 100, '第二页没有追加到列表里')
+  })
+
+  test('「分享给我的」为空时给对应的空态文案，而不是「还没创建过分享」', async () => {
+    const h = createHarness()
+    h.render()
+    await h.settle(10)
+    await openMine(h)
+
+    // 切到「分享给我的」，并把后端结果改成空
+    const incomingTab = h.findAll(
+      (n) => n.type === 'button' && JSON.stringify(n).includes('分享给我的'),
+    )[0]
+    h.backend.shares = []
+    incomingTab.props.onClick({})
+    await h.settle(8)
+    assert.match(h.text(), /还没有收到别人分享给你的内容/, '空态文案不对')
+    assert.doesNotMatch(h.text(), /还没有创建过分享链接/, '把「分享给我的」空态写成了「我分享的」')
+  })
+
+  test('复制链接的提示显示在分享弹层里（不写主面板的 notice）', async () => {
+    const h = createHarness()
+    h.render()
+    await h.settle(10)
+    await openMine(h)
+
+    const copyBtn = h.findAll((n) => n.type === 'button' && JSON.stringify(n).includes('复制链接'))[0]
+    assert.ok(copyBtn, '没有复制链接按钮')
+    copyBtn.props.onClick({})
+    await h.settle(6)
+    assert.match(h.text(), /已复制/, '弹层里没有复制成功提示')
   })
 })
