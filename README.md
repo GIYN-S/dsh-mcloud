@@ -5,8 +5,7 @@
 
 📖 [常见问题 FAQ](FAQ.md) · 📝 [更新日志](CHANGELOG.md) · 🤝 [贡献指南](CONTRIBUTING.md)
 
-[![npm](https://img.shields.io/npm/v/dsh-mcloud?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-mcloud)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+📦 [npm](https://www.npmjs.com/package/dsh-mcloud) · ⚖️ [MIT License](LICENSE)
 
 ## 快速开始
 
