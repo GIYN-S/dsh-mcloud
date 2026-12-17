@@ -3,9 +3,9 @@
 把 **中国移动云盘（139）** 接进 DeepSeek Harness：在会话页顶部加一个「移动云盘」页签，
 可以直接浏览、上传、下载、转移网盘文件；同时给模型提供一整套 `mcloud_*` 工具。
 
-📖 [常见问题 FAQ](FAQ.md) · 📝 [更新日志](CHANGELOG.md) · 🤝 [贡献指南](CONTRIBUTING.md)
+[常见问题 FAQ](FAQ.md) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
 
-📦 [npm](https://www.npmjs.com/package/dsh-mcloud) · ⚖️ [MIT License](LICENSE)
+[npm](https://www.npmjs.com/package/dsh-mcloud) · [MIT License](LICENSE)
 
 ## 快速开始
 
