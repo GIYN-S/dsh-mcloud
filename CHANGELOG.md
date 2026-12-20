@@ -6,6 +6,7 @@
 
 | 插件版本 | 支持的 DeepSeek Harness | 支持的 Node |
 | --- | --- | --- |
+| **0.6.7** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | **0.6.6** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | 0.6.5 | >= 0.2.1-rc.5，< 0.4.0 | >= 22 |
 | 0.6.4 | >= 0.2.1-rc.5，< 0.4.0 | >= 22 |
@@ -36,6 +37,103 @@
 > 这两个较新的宿主 API，因此下限是 `0.2.1-rc.5`。
 > 上界放宽到 `0.4.0`：0.6.3 起已验证在 0.3.0-rc.1 上可用（`conversation.view` / `tools/pre-execute` / `webServer.register` 均未变）。
 > 用 `dsh plugin --profile <name> list` 查看你的 DSH 版本。
+
+---
+
+## 0.6.7
+
+**修掉 0.6.5 审计修复带出的三个回归（分片上传白名单误杀 / 残留被跳过不提示 / 令牌轮换没有刷新提示），并优化左树箭头显示、标签页切回加载速度与文件夹上传层级。**
+
+### 修复
+
+- 🔴 **上传文件夹：内层内容被弄到外面（同名文件夹被建了两遍）。**
+  两条文件夹上传路径（选文件夹 / 拖文件夹）以前对每个相对目录都从顶层调
+  `POST /mkdir-path { parentFileId, path: '照片/2024' }`，宿主逐段 ensure。
+  而 `ensureFolder` 先查列表（会命中宿主 60 秒缓存），刚建好的目录在 139 列表里
+  还有索引滞后 → 第二次又把「照片」识别成不存在并 `force_rename` 再建一个，
+  于是根目录出现两个「照片」，内层子目录 / 文件跑进复制出来的那个里。
+  - 宿主 `ensureFolder`：列表查询强制绕过宿主缓存（`force: true`）；创建成功后清
+    `listCache` 并把 `parent|name -> id` 记入 2 分钟「最近创建目录」映射；同一
+    `parent|name` 的并发调用共用 in-flight promise，只创建一次；显式
+    删除 / 改名 / 移动 / 复制 / 新建 / 切账号 / 清除授权时清空映射。
+  - 客户端两条上传路径抽成共享 `createRemoteFolderTree()`：自动补齐祖先目录，
+    按「父先子后」只把**已解析出的父目录 id + 当前末级名**交给 `/mkdir-path`，
+    祖先不再重复 ensure；每个目录只建一次，文件再按目录 id 上传。
+- **点顶部「移动云盘」标签先显示「加载中…」好几秒。**
+  - 宿主 `/status`：host 解析与容量查询并发（以前串行：续期 → 容量 → route policy）；
+    host 解析加 in-flight 去重（`/status` 与 `/list` 同时进来只问一次）；
+    容量 30 秒短缓存（key 绑定授权令牌尾段 + userDomainId，换账号 / 写操作 /
+    清除授权即失效）；容量慢时最多等 1.2 秒就先回 `authorized` 等关键字段，
+    不把首屏卡在加载中。
+  - 客户端面板级共享：上次成功的 `status` 快照与目录缓存提升到 `createPanel`
+    这一层（随页面存活，切标签不再清零）。二次点开标签第一帧直接用快照 +
+    列表缓存渲染资源管理器并后台仍发 `/status` 校准，不再出现「加载中…」；
+    未授权 / 退出 / 401 令牌轮换 / 切换账号时清掉快照与缓存，不串号。
+  - 宿主 `/list` 也加了同 key in-flight 去重与失效 epoch：避免左右树首屏同时
+    要根目录时重复打上游、以及写操作期间的旧响应写回缓存。
+- **左树文件夹旁的小箭头出现略慢。**
+  - `listingCache`、`folderChildrenCache`、`kidProbeCache` 提升到面板级共享，
+    切走标签再切回来不再重新探测；展开子目录映射 `hasKids` 时直接带上探测缓存里
+    已有的结论（45 秒内），箭头随目录一起出现。
+  - `probeKid` 先查共享的「这一层有哪些子文件夹」缓存（2 分钟内拿到过列表就直接
+    回答有没有下级，不发请求），探测回来的列表顺手种回共享缓存，供左树 / 转移面板复用。
+  - 仍保持「未知不画箭头 / 不画占位点」，多目录并发与合并写树策略不变。
+
+- 🔴 **回归 1（功能性，最急）：分片上传域名白名单误杀真实上传地址。**
+  0.6.5 把 `putRange` 的 host 白名单收成了 `.yun.139.com` / `.10086.cn`，但 139
+  实际下发的分片地址是移动云 EOS 区域 CDN（`<bucket>.eos-<region>.cmecloud.cn`），
+  于是上传被插件自己拒绝，报「分片地址不在 139 域名白名单内」。本地 `transfers.json`
+  里 53 个上传任务（从 522 字节的 `.m` 到 5.9 MB 的 `.pptx`）全部卡在这个 host 上。
+  - 白名单放宽到 `.139.com` 全部子域，并补上移动云文件 CDN `.cmecloud.cn`
+    （实际下发的 `<bucket>.eos-<region>.cmecloud.cn` 即其子域）；注释里写明每个后缀的来源
+    （哪个接口、什么文件触发的）。
+  - 后缀匹配仍带前导点 / 整串相等：`evil139.com`、`139.com.evil.com`、
+    `eos-wuxi-3.cmecloud.cn.evil.com` 仍被拒绝；`http:` 分片地址仍被拒绝
+    （防明文 / 中间人的那道闸没动）。
+  - 逃生门接通：`transfer.js` 早就有 `allowAnyUploadHost` / `allowInsecureUploads`，
+    但 `index.js` 从没把 `config` 传下去 —— 用户改配置也绕不过白名单。现在
+    `config.allowAnyUploadHost` / `config.allowInsecureUploads`（只在显式 `true` 时生效）
+    经 `putParts(..., options)` 一路透传到 `putRange`；README 配置一节写明。
+
+- **回归 2：删残留被跳过时前端不提示。**
+  下载到自选目录（下载目录之外）中止后点「删除」：宿主按 0.6.5 的安全限制跳过并回
+  `skipped`，但 `cleanupUrlItem` 没看这个字段，界面落到「没有可删除的未完成文件」，
+  那一行还留着，点了像没反应。
+  - 宿主 `/transfer/cleanup` 现在额外回 `skippedDirs`（只给末级目录名，不含父路径 /
+    盘符 / 用户名）与 `skippedDirCount`；
+  - 前端 `skipped > 0` 时明确提示：有 N 个残留不在下载目录内、未删除、大概在哪个目录，
+    请手动清理（`lineCleanupSkipped` / `lineCleanupPartialSkipped` / `lineCleanupSkippedNoDir`），
+    并把同一句说明挂到那一行上（`cleanupNote`，不随 Banner 一闪而过）；
+  - 部分删除（`removed > 0` 且 `skipped > 0`）同时说清删了几个、还剩几个；
+    全删完（`skipped = 0`）仍走原来的「已删除 N 个」提示。
+
+- **回归 3：令牌过期（宿主重启后旧页面）没有可执行提示。**
+  DSH 重启后插件令牌轮换，已打开的旧页面拿旧令牌，所有请求 401，界面只显示裸
+  `unauthorized`。现在两头都改了：
+  - 宿主 `guard()` 的 401 文案直接写明「插件令牌已更新（宿主可能重启过），请刷新页面后重试」
+    （保留 token 关键字，并回 `code: 'PLUGIN_TOKEN_ROTATED'` / `shouldRefresh: true`）；
+  - 前端收到 401（或响应体带令牌错误标记）且本地有令牌时，统一提示
+    「插件令牌已更新（宿主可能重启过），请刷新页面后重试」；响应体不是 JSON 的 401
+    也兜住；云盘授权失败（非插件令牌）不会被误报成令牌轮换。
+
+### 测试
+
+- 新增 `test/host.mkdir.067.test.js`：先建 `照片` 再建 `照片/2024` 只有一个同名目录且
+  内层挂在外层 id 下 / 索引滞后不重复创建 / 并发同名只建一次 / 删除后不复用旧 id。
+- 新增 `test/host.status.067.test.js`：host 与容量并行（600+600ms ≈ 600ms）/
+  容量 30 秒缓存 / 容量慢时 1.2 秒先回 / 路由策略并发去重 / 路由失败不拖垮 / 清除授权失效。
+- 新增 `test/client.panel.067.test.js`：切回标签第一帧不出现「加载中…」且立刻出列表 /
+  目录缓存秒开并后台刷新 / 跨挂载不重探 A-目录 / 未授权与 401 清快照。
+- `test/client.behavior.test.js` 更新文件夹上传断言：每层只传末级名、内层
+  `parentFileId` 等于外层返回 id、两个文件分别落到各自目录。
+- 新增 `test/upload-host.067.test.js`：EOS host 放行 / 仿冒域拒绝 / http 仍拒 /
+  两个 config 逃生门透传（含假 139 后端端到端上传成功、默认配置下非 139 host 被拒且不发 PUT）/
+  401 刷新提示。
+- 新增 `test/client.cleanup.067.test.js`：skipped>0 的提示文案与目录名 /
+  部分删除 / 无目录名兜底 / 全删完不误报。
+- `test/client.token.065.test.js` 补 4 条：401 → 刷新提示（JSON、宿主新文案、非 JSON、非令牌失败不误报）。
+- `test/residuals.065.test.js` 更新白名单断言（`.139.com` 子域放行、无前导点仿冒域拒绝）并补
+  `skippedDirs` 只回目录名、不泄露父路径的断言。
 
 ---
 

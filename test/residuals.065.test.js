@@ -262,12 +262,34 @@ describe('0.6.5 问题 3：分片上传地址只认 https + 139 域名', () => {
   })
 
   test('139 域名白名单判定（含子域、拒绝相似域名）', () => {
+    // 0.6.7：白名单放宽到 .139.com 全部子域（区域 CDN 在黑名单外会误杀真实上传），
+    // 所以 evil-yun.139.com 这种「同一个 139.com 下的子域」现在是合法子域；
+    // 真正要防的是后缀不带前导点的仿冒域名（evil139.com / 139.com.evil.com）。
+    assert.equal(isAllowedUploadHost('evil-yun.139.com'), true, '139.com 下的子域应放行')
     assert.equal(isAllowedUploadHost('upload.yun.139.com'), true)
     assert.equal(isAllowedUploadHost('yun.139.com'), true)
+    assert.equal(isAllowedUploadHost('139.com'), true)
     assert.equal(isAllowedUploadHost('a.b.10086.cn'), true)
-    assert.equal(isAllowedUploadHost('evil-yun.139.com'), false)
+    assert.equal(isAllowedUploadHost('evil139.com'), false, '无前导点的 139.com 仿冒域不能放行')
+    assert.equal(isAllowedUploadHost('139.com.evil.com'), false, '139.com 作为前缀的仿冒域不能放行')
+    assert.equal(isAllowedUploadHost('evil10086.cn'), false)
     assert.equal(isAllowedUploadHost('yun.139.com.evil.example'), false)
     assert.equal(isAllowedUploadHost(''), false)
+  })
+
+  test('0.6.7：移动云文件 CDN（*.cmecloud.cn，含 EOS 区域段）的分片 host 放行', () => {
+    // 实测来源：~/.dsh-mcloud/transfers.json 里 53 条失败记录，
+    // 都是 POST /file/create 下发的 data.partInfos[].uploadUrl 的 host。
+    const observed = 'my-bucket-01.eos-wuxi-3.cmecloud.cn'
+    assert.equal(isAllowedUploadHost(observed), true, '真实的 139 EOS 分片地址被白名单误杀')
+    assert.equal(isAllowedUploadHost(observed.toUpperCase()), true, '大小写不应影响判定')
+    assert.equal(isAllowedUploadHost('a.b.eos-beijing-1.cmecloud.cn'), true, '其它区域的 EOS host 一样放行')
+    assert.equal(isAllowedUploadHost('eos-wuxi-3.cmecloud.cn'), true, '不带 bucket 的 EOS region host 也放行')
+    assert.equal(isAllowedUploadHost('cmecloud.cn'), true, 'cmecloud.cn 本身是白名单后缀去掉前导点')
+    assert.equal(isAllowedUploadHost('evil.cmecloud.cn'), true, 'cmecloud.cn 的其它子域也属移动云 CDN')
+    assert.equal(isAllowedUploadHost('eos-wuxi-3.cmecloud.cn.evil.com'), false, 'EOS 前缀的仿冒域不放行')
+    assert.equal(isAllowedUploadHost('foo.eos-wuxi-3.cmecloud.cn.evil.com'), false)
+    assert.equal(isAllowedUploadHost('evilcmecloud.cn'), false, '无前导点的 cmecloud 仿冒域不放行')
   })
 
   test('显式 opt-in 后 http 才允许（联调用，默认关）', async () => {
@@ -598,6 +620,12 @@ describe('0.6.5 问题 10：残留清理必须校验在下载目录内', () => {
       const doc = JSON.parse(res.text)
       assert.equal(doc.removed, 1, '应该只删下载目录里的那一个：' + res.text)
       assert.ok(doc.skipped >= 1, '外部的路径应该被跳过并计数')
+      // 0.6.7：被跳过的残留要带出目录名（只给末级目录名，不含父路径/用户名），前端据此提示
+      assert.ok(Array.isArray(doc.skippedDirs), '缺少 skippedDirs：' + res.text)
+      assert.ok(doc.skippedDirs.includes(insideDir.split(/[\\/]/).pop()), '没有带出任务落点目录名：' + JSON.stringify(doc.skippedDirs))
+      assert.ok(doc.skippedDirs.includes(outsideDir.split(/[\\/]/).pop()), '没有带出被跳过残留所在目录名：' + JSON.stringify(doc.skippedDirs))
+      const tmpRoot = resolve(tmpdir())
+      assert.ok(!res.text.includes(tmpRoot), '响应里泄露了父目录绝对路径：' + res.text)
       assert.equal(existsSync(insidePart), false, '下载目录里的残留没删掉')
       assert.equal(existsSync(outsidePart), true, '把下载目录外的文件删了！')
     } finally {

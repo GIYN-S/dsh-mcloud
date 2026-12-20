@@ -814,15 +814,54 @@ describe('需求 2：拖到右侧文件区直接上传', () => {
     assert.ok(names.some((u) => u.includes('a.jpg')), '漏掉了子目录里的 a.jpg')
     assert.ok(names.some((u) => u.includes('b.png')), '漏掉了顶层的 b.png')
 
-    // 目录要按层级建出来（/mkdir-path），而且父在前、子在后
+    /**
+     * 0.6.7：目录创建改成「每层只传末级名 + 已解析出的父目录 id」。
+     * 以前每个目录都从根传整条相对路径，宿主会逐段 ensure 一遍；一旦列表缓存 /
+     * 139 索引滞后没认出刚建好的同名目录，就会再建一个，内层内容跑到复制出来的
+     * 外层文件夹里（用户报的「上传文件夹内层被弄到外面」）。
+     * 现在断言：父在前、子在后；子目录的 parentFileId 必须是外层目录返回的 id，
+     * 而不是又从根开始。
+     */
     const mkdirs = h.calls
       .filter((c) => c.path.startsWith('/api/dsh-mcloud/mkdir-path'))
-      .map((c) => c.body && c.body.path)
-    assert.ok(mkdirs.includes('照片'), '没有建「照片」这一层：' + JSON.stringify(mkdirs))
-    assert.ok(mkdirs.includes('照片/2024'), '没有建「照片/2024」这一层：' + JSON.stringify(mkdirs))
+      .map((c) => c.body || {})
+    const leafPaths = mkdirs.map((b) => b.path)
+    assert.ok(leafPaths.includes('照片'), '没有建「照片」这一层：' + JSON.stringify(leafPaths))
+    assert.ok(leafPaths.includes('2024'), '没有建「2024」这一层：' + JSON.stringify(leafPaths))
+    const outerCall = mkdirs.find((b) => b.path === '照片')
+    const innerCall = mkdirs.find((b) => b.path === '2024')
+    assert.ok(outerCall && innerCall, '找不到外层 / 内层建目录调用')
+    assert.equal(outerCall.parentFileId, '/', '外层目录应建在当前目录 / 下')
     assert.ok(
-      mkdirs.indexOf('照片') < mkdirs.indexOf('照片/2024'),
-      '子目录在父目录之前建了：' + JSON.stringify(mkdirs),
+      innerCall.parentFileId && innerCall.parentFileId !== '/',
+      '内层目录又从根建了（父 id 没传给下一层）：' + JSON.stringify(mkdirs),
+    )
+    assert.equal(
+      innerCall.parentFileId,
+      'DIR://照片',
+      '内层目录的 parentFileId 不是外层目录返回的 id：' + JSON.stringify(mkdirs),
+    )
+    assert.ok(
+      leafPaths.indexOf('照片') < leafPaths.indexOf('2024'),
+      '子目录在父目录之前建了：' + JSON.stringify(leafPaths),
+    )
+    // 父路径不会再被重复传一遍整串
+    assert.equal(
+      leafPaths.some((p) => String(p || '').includes('/')),
+      false,
+      '还在一层里传整条路径（会重复 ensure 祖先）：' + JSON.stringify(leafPaths),
+    )
+    // 两个文件都应落到各自目录：b.png 在外层「照片」，a.jpg 在内层「2024」
+    const uploads = h.xhrLog.map((x) => decodeURIComponent(x.url))
+    const aUpload = uploads.find((u) => u.includes('a.jpg'))
+    const bUpload = uploads.find((u) => u.includes('b.png'))
+    assert.ok(
+      aUpload.includes('parentFileId=DIR:DIR://照片/2024'),
+      'a.jpg 没传到内层目录：' + aUpload,
+    )
+    assert.ok(
+      bUpload.includes('parentFileId=DIR://照片&'),
+      'b.png 没传到外层目录：' + bUpload,
     )
   })
 })

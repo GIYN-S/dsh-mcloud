@@ -56,11 +56,15 @@ function createFakeReact() {
  * `token: null` 表示「宿主没注入令牌」—— 不能用 `undefined`，
  * 那会命中解构默认值（= 照常注入）。
  */
-function mount({ token = 'injected-token-abc', xhrs = [], authorized = true } = {}) {
+function mount({ token = 'injected-token-abc', xhrs = [], authorized = true, fetchHook = null } = {}) {
   const fake = createFakeReact()
   const calls = []
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), init: init || {} })
+    if (typeof fetchHook === 'function') {
+      var hooked = fetchHook(String(url), init || {})
+      if (hooked) return hooked
+    }
     const json = (data) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) })
     const path = String(url).replace(/^https?:\/\/[^/]+/, '')
     if (path.startsWith('/api/dsh-mcloud/status')) {
@@ -259,5 +263,88 @@ describe('0.6.5 问题 1：客户端请求带令牌', () => {
     const untokened = h.calls.filter((c) => !c.init.headers || !c.init.headers['x-dsh-mcloud-token'])
     assert.equal(untokened.length, 0, '没有令牌却仍然发了请求：' + untokened.map((c) => c.url).join(', '))
     assert.match(h.text(), /令牌/, '没有任何关于令牌缺失的提示；实际文本：' + h.text().slice(0, 400))
+  })
+})
+
+describe('0.6.7 回归 3：宿主重启后令牌轮换（旧页面 401）', () => {
+  test('本地有令牌但宿主回 401 → 明确提示刷新页面，而不是裸 unauthorized', async () => {
+    // 模拟：DSH 重启后宿主换了令牌，页面里的全局令牌还是旧的。
+    const h = mount({
+      token: 'stale-old-token',
+      authorized: false,
+      fetchHook(url) {
+        if (!url.includes('/status')) return null
+        return {
+          ok: false,
+          status: 401,
+          text: async () => JSON.stringify({ ok: false, error: 'unauthorized: missing or invalid plugin token' }),
+          json: async () => ({ ok: false, error: 'unauthorized: missing or invalid plugin token' }),
+        }
+      },
+    })
+    h.render()
+    await h.settle(12)
+    const text = h.text()
+    assert.match(text, /插件令牌已更新/, '没有提示令牌已更新：' + text.slice(0, 500))
+    assert.match(text, /刷新页面/, '没有告诉用户刷新页面：' + text.slice(0, 500))
+    assert.doesNotMatch(text, /unauthorized/, '界面仍把裸 unauthorized 甩给用户')
+  })
+
+  test('401 文案来自宿主新版本（含刷新提示）时也能原样/归一化成刷新提示', async () => {
+    const h = mount({
+      token: 'stale-old-token',
+      authorized: false,
+      fetchHook(url) {
+        if (!url.includes('/status')) return null
+        // 宿主新版 401：error 里自带「刷新页面」，响应体是 JSON
+        return {
+          ok: false,
+          status: 401,
+          text: async () => JSON.stringify({
+            ok: false,
+            error: '插件令牌已更新（宿主可能重启过），请刷新页面后重试。',
+            code: 'PLUGIN_TOKEN_ROTATED',
+            shouldRefresh: true,
+          }),
+          json: async () => ({ ok: false }),
+        }
+      },
+    })
+    h.render()
+    await h.settle(12)
+    assert.match(h.text(), /刷新页面/, '没有刷新提示：' + h.text().slice(0, 500))
+  })
+
+  test('401 但响应体不是 JSON（反代/默认处理器）→ 仍然是刷新提示', async () => {
+    const h = mount({
+      token: 'stale-old-token',
+      authorized: false,
+      fetchHook(url) {
+        if (!url.includes('/status')) return null
+        return { ok: false, status: 401, text: async () => 'Unauthorized', json: async () => null }
+      },
+    })
+    h.render()
+    await h.settle(12)
+    assert.match(h.text(), /刷新页面/, '非 JSON 401 没有刷新提示：' + h.text().slice(0, 500))
+  })
+
+  test('云盘授权失败（非插件令牌）不能被误说成刷新页面', async () => {
+    const h = mount({
+      token: 'valid-token',
+      authorized: false,
+      fetchHook(url) {
+        if (!url.includes('/status')) return null
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, authorized: false, accountMasked: '', quota: null }),
+          json: async () => ({ ok: true, authorized: false }),
+        }
+      },
+    })
+    h.render()
+    await h.settle(10)
+    assert.doesNotMatch(h.text(), /插件令牌已更新/, '正常未授权被误报成插件令牌轮换')
   })
 })

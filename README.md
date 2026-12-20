@@ -50,7 +50,7 @@ dsh plugin --profile desktop add github:GIYN-S/dsh-mcloud
 或下载 Release 里的 tgz：
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.6/dsh-mcloud-0.6.6.tgz
+dsh plugin --profile desktop add https://github.com/GIYN-S/dsh-mcloud/releases/download/v0.6.7/dsh-mcloud-0.6.7.tgz
 ```
 
 本地开发用 link：
@@ -258,9 +258,34 @@ dsh plugin --profile desktop add "link:/path/to/dsh-mcloud"
     enableWrites: false                        # 设为 false 则关闭写入审批闸（不建议）
     downloadDir: '/custom/downloads'          # 默认下载目录（也是删除残留的授权根）
     maxUploadBodyBytes: 10737418240            # 拖拽/选文件上传的请求体上限，默认 10 GB
+    # 上传地址的逃生门（默认都关；只有排障 / 联调时才需要显式打开）
+    allowAnyUploadHost: false                  # 设为 true 才放行 139 之外的 https 分片 host（不建议长期开）
+    allowInsecureUploads: false                # 设为 true 才放行 http 分片地址（明文上传，仅联调用）
     # 仅当你在 DSH 前面挂了反代 / 用自定义域名访问时才需要：
     allowedAuthorities: ['dsh.example.com']
 ```
+
+### 上传地址白名单与逃生门
+
+分片上传地址由 139 服务端下发。插件默认只接受 **https**，且 host 必须在下面这些后缀里
+（后缀匹配带前导点，`evil139.com`、`139.com.evil.com` 这类仿冒域会被拒绝）：
+
+- `.139.com`：中国移动云盘主域的全部子域；
+- `.10086.cn`：中国移动体系域名（登录、续期等）；
+- `.cmecloud.cn`：移动云文件 CDN（EOS 对象存储）。**实测来源**：0.6.5 白名单只写了前两项，
+  但 139 实际下发的分片地址是 `<bucket>.eos-wuxi-3.cmecloud.cn` 这类 host
+  （来自 `POST /file/create` 的 `data.partInfos[].uploadUrl`，`POST /file/getUploadUrl`
+  同构；本地 `transfers.json` 里 53 个上传任务——从 1 KB 的 `.m` 脚本到 5.9 MB 的 `.pptx`——
+  全部被旧白名单挡在这个 host 上）。
+
+如果实测发现 139 还下发其它 CDN 后缀，可以临时把 `allowAnyUploadHost` 设为 `true` 绕过域名白名单
+（**http 明文仍会被另一道闸拒绝**），并在 issue 里带上服务端返回的 host。
+`allowAnyUploadHost` 和 `allowInsecureUploads` 是两个独立的开关，默认都是 `false`；
+只开一个不会同时绕过另一道闸。
+
+> 0.6.7 起这两个开关才真正接到 `config`。0.6.5 / 0.6.6 里 `transfer.js` 虽然写好了
+> `allowAnyUploadHost` / `allowInsecureUploads` 两个选项，但 `index.js` 从没把 `config`
+> 传下去，所以用户改配置也绕不过白名单。
 
 ## 安全说明
 
@@ -281,7 +306,7 @@ DSH 的 `webServer.register` 只按路径分发、**不做** Host / Origin 准�
 注意 `x-dsh-mcloud: 1` 这个请求头**只是标记，不是安全边界** —— 任何网页都能自己加，
 真正起作用的是上面四条。
 
-`npm test` 跑安全回归（389 项，含令牌鉴权、上传体上限、上传地址白名单、分享列表请求形状与重签重试等）。
+`npm test` 跑安全回归（含令牌鉴权、上传体上限、上传地址白名单、残留清理跳过提示、分享列表请求形状与重签重试、文件夹上传目录复用、标签切回秒开等，共 422 项，以 `npm test` 实际输出为准）。
 
 ## 文件结构
 
@@ -345,7 +370,7 @@ test/                安全回归测试（node --test）
   不会上传到任何第三方服务器，本项目的开发者也无法获取。
 - 传输记录 `~/.dsh-mcloud/transfers.json` 里的本机路径字段（`localPath` /
   `partialPaths` / `currentFile`）以 AES-256-GCM 信封存放，盘上不是明文。
-- 插件只与 `*.yun.139.com`、`*.10086.cn`（登录）及文件 CDN 通信，
+- 插件只与 `*.139.com`、`*.10086.cn`（登录）及移动云文件 CDN `*.cmecloud.cn` 通信，
   **不含任何统计、埋点或遥测代码**。
 - 账号在界面上以脱敏形式显示：**只露手机号后四位**（`*******1234`），
   脱敏在宿主（服务端返回）那一层完成，界面隐藏不算数。
