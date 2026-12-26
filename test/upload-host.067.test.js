@@ -209,7 +209,10 @@ describe('0.6.7 回归 1：config 逃生门接通 + 假 139 后端端到端', ()
     const src = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
     assert.match(src, /allowAnyUploadHost:\s*config\?\.allowAnyUploadHost === true/)
     assert.match(src, /allowInsecureUploads:\s*config\?\.allowInsecureUploads === true/)
-    assert.match(src, /putParts\(partInfos, task\.partInfos, localPath,[\s\S]*?uploadOptions\)/)
+    // 0.6.8：分片调用改成带 completedParts/logger 的 partOptions，但必须仍然由 uploadOptions 派生，
+    // 否则 config 里的逃生门会再次「配了也没用」。
+    assert.match(src, /partOptions\s*=\s*\{\s*\.\.\.uploadOptions/)
+    assert.match(src, /putParts\(partInfos, task\.partInfos, localPath,[\s\S]*?partOptions\)/)
   })
 
   test('端到端：假 139 后端发分片地址 + 两个逃生门 → 上传完成，分片真的 PUT 出去', async () => {

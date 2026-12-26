@@ -6,6 +6,7 @@
 
 | 插件版本 | 支持的 DeepSeek Harness | 支持的 Node |
 | --- | --- | --- |
+| **0.6.8** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | **0.6.7** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | **0.6.6** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | 0.6.5 | >= 0.2.1-rc.5，< 0.4.0 | >= 22 |
@@ -37,6 +38,69 @@
 > 这两个较新的宿主 API，因此下限是 `0.2.1-rc.5`。
 > 上界放宽到 `0.4.0`：0.6.3 起已验证在 0.3.0-rc.1 上可用（`conversation.view` / `tools/pre-execute` / `webServer.register` 均未变）。
 > 用 `dsh plugin --profile <name> list` 查看你的 DSH 版本。
+
+---
+
+## 0.6.8
+
+**数据完整性与安全修复（缺分片谎报完成 / 分片与下载无超时 / 文件夹下载可经符号链接写出目标目录），并新增「分享给我的」里粘贴分享链接查看内容、选择文件夹转存。**
+
+### 修复
+
+- 🔴 **缺分片 URL 时仍报上传完成（数据完整性，优先修）。**
+  `putParts` 以前遇到「服务端返回的条目缺 `uploadUrl`」会静默 `continue`，服务端少返回分片也无人发现，
+  之后照样调 `/file/complete`，任务显示 done、报完整字节数，实际缺块。
+  现在：**complete 前跨批次累计**已成功 PUT 的分片号，核对并集是否覆盖全部 `size>0` 分片，
+  缺失就中止 complete、任务失败并写明缺第几个分片；「返回了条目但没 uploadUrl」直接报错；
+  「条目根本没返回」先记日志（真实响应形态）再由完整性校验兜底。
+  ⚠️ 校验必须跨批次（前 100 个来自 `/file/create`，超出走 `/file/getUploadUrl`），
+  绝不能在单次 `putParts` 里要求全量齐全，否则 >100 分片的大文件会被误杀。
+  空文件的 0 字节分片合法排除。
+- 🟡 **分片 PUT / 下载流没有超时，CDN 挂起就无限等待。**
+  新增**空闲/无进展超时**（默认 120 秒无任何字节流动即中止，可配 `uploadIdleTimeoutMs` /
+  `downloadIdleTimeoutMs`，传 0 关闭）。刻意不用「总时长超时」——分片最大 512MB，
+  慢速网络的总时长会误杀大分片。超时错误带 `code=PART_IDLE_TIMEOUT` / `STREAM_IDLE_TIMEOUT`，
+  与「用户中止」严格区分（中止保留 `.part` 残留、超时按真失败清掉）；分片空闲超时可重试
+  （`uploadPartRetry`，默认 1）。
+- 🟡 **文件夹下载可经符号链接 / junction 写出目标目录。**
+  `safeJoin` / `isInside` 全是词法判断，不解析链接。现在建目录和写文件前，对目标路径**逐级**做
+  `realpathSync`，校验真实路径仍在下载目录真实路径内；越界条目记入 `failures` 跳过、不整批中断。
+  根目录与目标都先 realpath（下载目录本身可能是用户故意设的 junction），并对 Windows `\\?\`
+  长路径前缀 / 大小写 / 映射盘符做归一化。范围仅限文件夹下载，单文件下载到用户自选路径不拦。
+- ⚪ **Linux 下 `path-safety` 测试挂 1 条。** `safeJoin` 的 `resolve` 改用归一化路径，
+  让 Linux 与 Windows 对 `a\b\c.txt` 行为一致。
+- ⚪ **回归审计脚本匹配过期 / 可能卡住。** `test/regressions.audit.mjs` 更新了三处过期匹配片段，
+  给每条用例加硬超时（`CASE_TIMEOUT_MS`），失败时非零退出。
+
+### 新功能
+
+- **「我的分享 → 分享给我的」页新增「粘贴分享链接查看内容」。**
+ 在输入框粘贴 139 分享链接（可含提取码）即可列出分享里的文件 / 文件夹（默认全选），
+  再选择要保存到的网盘文件夹（**复用「转移文件」时那套一模一样的树形选文件夹面板**：
+  同一套树、三角标、懒加载、单击选中、双击展开），一键转存到自己的网盘。
+  后端走 share 域的 `getOutLinkInfoV6`（查看）与 `createOuterLinkBatchOprTask` +
+  `queryBatchOprTaskDetail`（转存并轮询到 Succeed/Failed）。
+  链接解析兼容命名 `linkID` 参数、`/w/i/<id>`、`/m/i?<token>` 短链、纯编号及「提取码」文本。
+  ⚠️ 转存接口为逆向所得，已用假后端 + AES 解包断言请求字段；真号首次使用请核对一次实际响应。
+
+- **转存请求字段修正（修「保存失败：IP鉴权失败、用户账号鉴权失败」）。**
+  按网页端逆向补齐：`ownerAccount`（分享者账号，取不到时回退为本人账号，修好「自己分享自己存」）、
+  `needPassword` 改为布尔、`taskInfo` 补 `linkID` / `newCatalogName` / `needPassword`，
+  轮询 `queryBatchOprTaskDetail` 补 `commonAccountInfo`。
+  「分享给我的」里「保存选中项」按钮改名为「保存选项」，并与「选择文件夹」分成两个按钮、
+  留出间距、加大尺寸。
+
+- **拖拽「上传文件夹」的「正在上传…」横幅一直挂着不清。**
+  拖一个文件夹上传后，顶部那句「正在上传文件夹里的 N 个文件到「/」…」在批次结束、出错、
+  取消或把这次上传删掉之后仍然显示，看起来像永远没停。现在批次结束（完成/失败/被中止）以及
+  取消、删除传输时都会清掉这条横幅。
+
+### 测试
+
+- 新增 `test/transfer.integrity.068.test.js`（跨批次完整性 / 缺 uploadUrl / 秒传 / 空文件）、
+  `test/transfer.timeout.068.test.js`（空闲超时 vs 总时长 / 重试 / 中止保留残留）、
+  `test/download-realpath.068.test.js`（junction 越界 / 根目录本身是 junction）、
+  `test/share-link.068.test.js`（链接解析 / `/share/info` / `/share/save` 请求字段）。
 
 ---
 

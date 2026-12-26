@@ -29,6 +29,8 @@ const HOST = path.join(REPO, 'lib', 'index.js')
 /** 从命令行取并发数（默认 4，别开太高，pnpm/node 抢 CPU 反而更慢）。 */
 const jobsArg = process.argv.find((a) => a.startsWith('--jobs='))
 const JOBS = Math.max(1, Math.min(8, Number(jobsArg ? jobsArg.split('=')[1] : 4) || 4))
+/** 单条用例的硬超时（毫秒）。超过就杀进程，避免整轮审计卡死。 */
+const CASE_TIMEOUT_MS = 180_000
 
 /**
  * 每条用例：
@@ -47,6 +49,11 @@ const CASES = [
     test: 'test/client.behavior.test.js',
     find: `          function renameEntry(item) {
             if (!item || !item.id) return
+            // 复制中的占位行不能改名：它的 id 还不是服务端真实副本的 id
+            if (isPendingRowId(item.id)) {
+              showNotice(t('copyPendingBlocked'), NOTICE_LINGER_MS)
+              return
+            }
             setRenameTarget(item)`,
     replace: `          function renameEntry(item) {
             if (!item || !item.id) return
@@ -75,11 +82,11 @@ const CASES = [
     label: '第 4 条 新建按钮：工具条里加回去',
     file: 'client',
     test: 'test/client.behavior.test.js',
-    find: `            return h('div', { className: 'mc-exTools' },
-              h('span', { className: 'mc-exPathLabel'`,
-    replace: `            return h('div', { className: 'mc-exTools' },
+    find: `            return h('div', { className: 'mc-exAddr mc-exTools' },
+              h('button', {`,
+    replace: `            return h('div', { className: 'mc-exAddr mc-exTools' },
               h('button', { className: 'mc-btn mc-btnSmall' }, '+ 新建文件夹'),
-              h('span', { className: 'mc-exPathLabel'`,
+              h('button', {`,
     pattern: '第 4 条',
     expect: /AssertionError/,
   },
@@ -169,13 +176,15 @@ const CASES = [
     label: '第 3 条 定位：explorer 参数改回默认 quoting',
     file: 'index',
     test: 'test/reveal.test.js',
-    find: `  const quoted = \`"\${value}"\`
+    find: `  const safe = assertLocatablePath(value)
+  const quoted = \`"\${safe}"\`
   return {
     args: isDirectory ? [quoted] : [\`/select,\${quoted}\`],
     options: { windowsVerbatimArguments: true },
   }`,
-    replace: `  return {
-    args: isDirectory ? [value] : [\`/select,\${value}\`],
+    replace: `  const safe = assertLocatablePath(value)
+  return {
+    args: isDirectory ? [safe] : [\`/select,\${safe}\`],
     options: {},
   }`,
     pattern: 'explorer 定位的参数',
@@ -224,8 +233,14 @@ function runOne(testFile, pattern) {
     let out = ''
     child.stdout.on('data', (c) => { out += c.toString('utf8') })
     child.stderr.on('data', (c) => { out += c.toString('utf8') })
-    child.on('error', () => resolve({ out, code: 1 }))
-    child.on('exit', (code) => resolve({ out, code }))
+    // 每条用例加一个硬超时：node 自身的 --test-timeout 之外再兜一层，
+    // 防止测试卡死（连不上 socket、死循环）时整轮审计永远不退出。
+    const hardTimer = setTimeout(() => {
+      out += `\n[audit] 用例超时（>${CASE_TIMEOUT_MS}ms），已强制终止`
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+    }, CASE_TIMEOUT_MS)
+    child.on('error', () => { clearTimeout(hardTimer); resolve({ out, code: 1 }) })
+    child.on('exit', (code) => { clearTimeout(hardTimer); resolve({ out, code }) })
   })
 }
 
@@ -297,4 +312,20 @@ async function main() {
   process.exit(failed === 0 ? 0 : 1)
 }
 
-main()
+// 直接运行时才跑整套审计；被 import（比如想复用 CASES 做校验）时不自动执行。
+const invokedDirectly = (() => {
+  try {
+    return path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url)
+  } catch {
+    return false
+  }
+})()
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error('审计脚本异常退出：', error)
+    process.exit(1)
+  })
+}
+
+export { CASES }
