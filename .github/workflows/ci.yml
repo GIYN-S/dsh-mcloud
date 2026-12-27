@@ -1,0 +1,40 @@
+name: CI
+
+# 仓库此前没有任何 CI，测试全靠手动执行。这里补上流水线：
+# 每次 push / PR 都在 Windows（插件目标平台）上跑全量单测 + 回归 A/B 审计。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (node ${{ matrix.node }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Show toolchain versions
+        run: |
+          node --version
+          npm --version
+
+      # 本包没有任何运行时依赖，无需 npm ci；直接跑脚本即可。
+      - name: Unit tests
+        run: npm test
+
+      - name: Regression A/B audit
+        run: npm run audit:regressions

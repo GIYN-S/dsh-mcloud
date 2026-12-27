@@ -6,6 +6,7 @@
 
 | 插件版本 | 支持的 DeepSeek Harness | 支持的 Node |
 | --- | --- | --- |
+| **0.6.9** | **>= 0.2.1-rc.5，< 0.4.0-0 或 ^0.4.0-rc.1** | >= 22 |
 | **0.6.8** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | **0.6.7** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
 | **0.6.6** | **>= 0.2.1-rc.5，< 0.4.0** | >= 22 |
@@ -36,7 +37,8 @@
 
 > 插件用到了 `tools/pre-execute`（写入审批闸）和 `webServer.register`（HTTP 路由）
 > 这两个较新的宿主 API，因此下限是 `0.2.1-rc.5`。
-> 上界放宽到 `0.4.0`：0.6.3 起已验证在 0.3.0-rc.1 上可用（`conversation.view` / `tools/pre-execute` / `webServer.register` 均未变）。
+> 上界：0.6.3 起已验证在 0.3.0-rc.1 上可用；0.6.9 起放宽到 0.4.x（含 `0.4.0-rc.1`），
+> `conversation.view` / `tools/pre-execute` / `webServer.register` 在 0.4.0-rc.1 上均未变。
 > 用 `dsh plugin --profile <name> list` 查看你的 DSH 版本。
 
 ---

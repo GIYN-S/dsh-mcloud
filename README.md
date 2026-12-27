@@ -13,7 +13,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| DeepSeek Harness | **>= 0.2.1-rc.5，&lt; 0.4.0** |
+| DeepSeek Harness | **>= 0.2.1-rc.5，&lt; 0.4.0-0 或 ^0.4.0-rc.1（含 0.4.x / 0.4.0-rc.1）** |
 | Node.js | >= 22 |
 | 系统 | Windows |
 

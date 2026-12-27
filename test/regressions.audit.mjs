@@ -157,7 +157,9 @@ const CASES = [
     test: 'test/client.behavior.test.js',
     find: `                    className: 'mc-exHistRemove',`,
     replace: `                    className: 'mc-gone',`,
-    pattern: '0.4.7',
+    // 收窄到「就是断言 PR 删除按钮存在」的那一条，别用宽泛的 '0.4.7'
+    // （它会把「0.4.x：记录可以删了（0.4.7 起）」等一组测试一起带起来）。
+    pattern: '每条记录都有',
     expect: /AssertionError/,
   },
   {
@@ -208,11 +210,15 @@ const CASES = [
     find: `    jobs.delete(key)
     schedulePersist(true)
     return { removed: true, reason: '' }`,
+    // 🔴 变异要真的能删掉文件：库是 ESM，`require` 在模块里未定义，
+    // 早先写成 `try { require('node:fs')... } catch {}` 会被 catch 吞掉、
+    // 文件根本没删，测试自然全绿 —— 变异等于空转。
+    // 这里直接用 index.js 顶部已导入的 rmSync。
     replace: `    jobs.delete(key)
     schedulePersist(true)
-    try { const fs = require('node:fs'); if (job.localPath) fs.rmSync(job.localPath, { force: true }) } catch {}
+    try { if (job.localPath) rmSync(job.localPath, { force: true }) } catch {}
     return { removed: true, reason: '' }`,
-    pattern: '0.4.7',
+    pattern: '删单条：记录消失',
     expect: /AssertionError/,
   },
 ]
@@ -227,7 +233,12 @@ function runOne(testFile, pattern) {
   return new Promise((resolve) => {
     const child = spawn(
       process.execPath,
-      ['--test', '--test-timeout=120000', `--test-name-pattern=${pattern}`, testFile],
+      // 🔴 必须带 --test-force-exit：变异后的用例常常在某条测试抛错时提前中断，
+      // 它注册的定时器/监听器没被清理，进程会一直挂在事件循环上不退出。
+      // 之前缺这个开关，审计只能靠 180s 硬超时兜底，于是「测试其实已经变红，
+      // 但报告进程超时被杀、失败详情还没打全」被误判成「没抓住」。
+      // 原生 npm test 一直用 --test-force-exit，这里对齐它。
+      ['--test', '--test-force-exit', '--test-timeout=120000', `--test-name-pattern=${pattern}`, testFile],
       { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     let out = ''

@@ -2028,6 +2028,28 @@ describe('0.4.4 第 4 条：新建文件夹按钮在文件夹区右侧，原位�
   })
 
   /**
+   * 回归护栏（补 0.6.8 审计漏网）：
+   * 0.4.4 最初把「新建文件夹」按钮放在工具条（地址栏那一行 mc-exTools）里，
+   * 0.6.0 第 8 条把它收敛到命令栏。之前只断言了「左树标题行没有按钮」，
+   * 于是把新建按钮注入回工具条的变异没人管 —— 断言全绿，用例形同虚设。
+   * 这里钉死：工具条里不许再冒出任何「新建文件夹」按钮。
+   */
+  test('工具条里不能再出现「新建文件夹」按钮', async () => {
+    const h = createHarness()
+    const host = await h.mount()
+    const toolsRows = h.byClass(host, 'mc-exTools')
+    assert.ok(toolsRows.length >= 1, '找不到工具条（mc-exTools）')
+    const strayNewBtns = toolsRows
+      .flatMap((row) => (row.children || []).flat(Infinity))
+      .filter((c) => c && typeof c === 'object' && c.type === 'button' && /新建文件夹/.test(textOf(c)))
+    assert.equal(
+      strayNewBtns.length,
+      0,
+      '工具条里又出现了「新建文件夹」按钮：' + JSON.stringify(strayNewBtns.map(textOf)),
+    )
+  })
+
+  /**
    * ⚠️ 这条用例原来点的是**树头那个按钮**（0.6.0 第 8 条已删）。
    * 现在改点命令栏里的「新建文件夹」—— 新建的完整链路一件没变，只是入口位置换了。
    * 保留这条用例的价值：它验证的是「点新建 → 出输入框 → 填名字 → 创建 → 落到当前目录」整条链，
